@@ -43,6 +43,20 @@ test('missing years remain in the window, zero survives, and database handles do
   } finally { fallback.close(); }
 });
 
+test('opt-in history growth uses each eligible source’s preceding observation once', async () => {
+  const result = await buildFocusHistory(db, {
+    country: 'IND', series: ['total_current', 'total_constant', 'real_gdp_growth', 'inflation_cpi'],
+    startYear: 2024, endYear: 2025, includeGrowth: true,
+  });
+  const yearly = await buildIndiaYearlyRows(db, { focusIso3: 'IND', subject: 'gdp_total', startYear: 2024, endYear: 2025 });
+  const growth = result.series.filter(series => series.derived);
+  assert.deepEqual(growth.map(series => series.id), ['real_gdp_growth', 'growth:total_current']);
+  assert.ok(growth.every(series => Number.isFinite(series.points[0].value)));
+  for (const series of growth) {
+    assert.deepEqual(series.points.map(point => point.value), yearly.rows.map(row => row[series.metricKey].indiaYoY));
+  }
+});
+
 test('rejects unsupported entities, ranges and unregistered series', async () => {
   const args = { country: 'IND', series: ['nominal_current'], startYear: 2024, endYear: 2025 };
   for (const [overrides, code] of [
@@ -53,6 +67,23 @@ test('rejects unsupported entities, ranges and unregistered series', async () =>
     [{ series: ['__proto__'] }, 'INVALID_INDICATOR'],
   ]) {
     await assert.rejects(buildFocusHistory(db, { ...args, ...overrides }), { code });
+  }
+});
+
+test('history refuses an incompatible stored source identity instead of presenting it as missing', async () => {
+  const { createMemoryDb } = await import('../src/db/index.js');
+  const fixture = await createMemoryDb();
+  try {
+    await fixture.executeMultiple(
+      "INSERT INTO countries (id,name,updated_at) VALUES ('IND','India','2026-01-01');" +
+      "INSERT INTO indicators (id,code,metric_key,updated_at) VALUES (1,'WRONG.SOURCE.CODE','nominal_current','2026-01-01');" +
+      "INSERT INTO observations (country_id,indicator_id,year,value,value_raw,fetched_at) VALUES ('IND',1,2024,100,'100','2026-08-01');",
+    );
+    await assert.rejects(buildFocusHistory(fixture, {
+      country: 'IND', series: ['nominal_current'], startYear: 2024, endYear: 2024,
+    }), { code: 'HISTORY_INTEGRITY_FAILED', httpStatus: 500 });
+  } finally {
+    fixture.close();
   }
 });
 

@@ -761,7 +761,8 @@ test('compare API: Total GDP Level uses the canonical Current US$ series with A,
 });
 
 test('compare API: Movement bases select their registered source legs and calculate six approved formulas', async () => {
-  const { db } = await seedCompareDb();
+  const { db, repository } = await seedCompareDb();
+  await repository.upsertDatasetStateInner(db, { ...await repository.computeDatasetState(db), contentVersion: 1 });
   const { base, close } = await startApp(db);
   const query = (indicator, basis, years = 'yearA=2004&yearC=2006') =>
     `/api/compare?entityA=country:IND&entityB=country:CHN&indicator=${indicator}&basis=${basis}&${years}&operation=level`;
@@ -795,10 +796,34 @@ test('compare API: Movement bases select their registered source legs and calcul
       assert.ok(res.body.sourceSeries.every((leg) => leg.indicatorCode), 'source codes are disclosed');
       assert.equal(res.body.analysis.basisMethod.id, basis);
       check(res.body);
+      const warm = await getJSON(base, query(indicator, basis));
+      assert.equal(warm.status, 200);
+      assert.equal(warm.body.cached, true);
+      check(warm.body);
     }
   } finally {
     await close();
   }
+});
+
+test('published ratio comparisons exclude selected official aggregates from country ranks', async () => {
+  const { db, repository } = await seedCompareDb();
+  try {
+    for (const [key, value] of [['current_account', 200], ['total_current', 100]]) {
+      const indicator = await repository.getIndicatorByMetricKey(db, key);
+      await repository.upsertObservations(db, [2004, 2005, 2006].map(year => ({ countryId: 'WLD', indicatorId: indicator.id, year, value })));
+    }
+    await repository.upsertDatasetStateInner(db, { ...await repository.computeDatasetState(db), contentVersion: 1 });
+    const { buildCompareResponse } = await import('../src/services/entityCompare.js');
+    const input = { entityA: 'country:IND', entityB: 'aggregate:WLD', metricKey: 'current_account', basis: 'ca_annual_gdp', operation: 'level', yearA: 2004, yearB: 2006 };
+    const result = await buildCompareResponse(db, input);
+    const interval = result.results.comparison.intervalResults[0];
+    assert.equal(interval.a.value, 30);
+    assert.equal(interval.a.rank.position, 1);
+    assert.equal(interval.a.rank.denominator, 3);
+    assert.equal(interval.b.rank, null);
+    assert.ok(!result.universe.complete.includes('WLD'));
+  } finally { db.close(); }
 });
 
 test('compare API: a selected Movement basis validates independent analysis and group mode inputs', async () => {
@@ -860,6 +885,7 @@ test('compare API: coverage discovery — every registered Movement basis is imp
     const { fxBasesForMetric } = await import('../src/domain/fxMovement.js');
     const { populationBasesForMetric } = await import('../src/domain/populationMovement.js');
     const { compareAnalysesForBasis } = await import('../src/services/compareMovementBasis.js');
+    const { compareOperationForMovementBasis } = await import('../../frontend/src/config/metrics.js');
     const { METRICS } = await import('../src/config.js');
 
     const basesByMetric = new Map();
@@ -883,10 +909,12 @@ test('compare API: coverage discovery — every registered Movement basis is imp
       for (const basis of bases) {
         total += 1;
         const validAnalyses = compareAnalysesForBasis(basis) ?? [];
-        const analysis = validAnalyses[0] ?? 'level';
+        const analysis = validAnalyses[0] ?? compareOperationForMovementBasis(basis);
+        assert.ok(analysis, `${basis} must have a registered Compare operation`);
+        const end = basis === 'fx_annual_change' ? 2005 : 2006;
         const res = await getJSON(
           base,
-          `/api/compare?entityA=country:IND&entityB=country:CHN&indicator=${metricKey}&basis=${basis}&yearA=2004&yearC=2006&operation=${analysis}`,
+          `/api/compare?entityA=country:IND&entityB=country:CHN&indicator=${metricKey}&basis=${basis}&yearA=2004&yearC=${end}&operation=${analysis}`,
         );
         if (res.status === 200) {
           accepted += 1;
@@ -924,4 +952,17 @@ test('compare API: coverage discovery — every registered Movement basis is imp
   } finally {
     await close();
   }
+});
+
+test('annual FX Compare refuses a multi-year interval with a precise period explanation', async () => {
+  const { db } = await seedCompareDb();
+  const { base, close } = await startApp(db);
+  try {
+    const query = '/api/compare?entityA=country:IND&entityB=country:USA&indicator=fx_official&basis=fx_annual_change&yearA=2004&operation=percent_change';
+    const annual = await getJSON(base, query+'&yearC=2005');
+    assert.equal(annual.status,200);
+    const invalid = await getJSON(base, query+'&yearC=2006');
+    assert.equal(invalid.status,400);
+    assert.match(invalid.body.error.message,/consecutive years/);
+  } finally { await close(); db.close(); }
 });

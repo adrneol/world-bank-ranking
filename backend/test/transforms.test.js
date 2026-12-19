@@ -70,6 +70,7 @@ test('Phase 3.1: ABSOLUTE_CHANGE is B - A with raw precision', () => {
   assertUnavailable(absoluteChange({ a: null, b: null }, GDP), 'both_values_missing', 'ABSOLUTE');
   assertUnavailable(absoluteChange({ a: NaN, b: 5 }, GDP), 'non_finite_value', 'ABSOLUTE');
   assertUnavailable(absoluteChange({ a: 5, b: Infinity }, GDP), 'non_finite_value', 'ABSOLUTE');
+  assertUnavailable(absoluteChange({ a: -Number.MAX_VALUE, b: Number.MAX_VALUE }, GDP), 'non_finite_value', 'ABSOLUTE');
   assert.equal(absoluteChange({ a: 100, b: 120 }, GDP).unit, 'current US$');
 });
 

@@ -14,6 +14,7 @@
  */
 
 import { FOCUS_COUNTRY, METRICS } from '../config.js';
+import { projectAnnualUniverse, projectPeriodUniverse } from '../domain/universe.js';
 import {
   countCountryGroupsByColumn,
   getEligibleObservationsRange,
@@ -381,16 +382,15 @@ export async function buildExternalMovement(db, options = {}) {
       ? [{ label: `${S}→${M}`, s: S, e: M }, { label: `${M}→${E}`, s: M, e: E }, { label: `${S}→${E}`, s: S, e: E }]
       : [{ label: `${S}→${E}`, s: S, e: E }];
 
-  const requiredFor = (k) => {
-    if (isAnnual) return [k];
-    const p = periods.find((x) => (x.label === k));
+  const requiredForPeriod = (p) => {
     if (basisId === EXTERNAL_BASES.RES_CHANGE) return [p.s, p.e];
     const req = [];
     for (let y = p.s + 1; y <= p.e; y += 1) req.push(y);
     return req;
   };
+  const requiredFor = (k) => isAnnual ? [k] : requiredForPeriod(periods.find(x => x.label === k));
 
-  const valuesFor = (isoList, k) => {
+  const valuesFor = (isoList, k, period = null) => {
     const out = [];
     const incomplete = [];
     if (isAnnual) {
@@ -408,8 +408,8 @@ export async function buildExternalMovement(db, options = {}) {
       }
       return { values: out, incomplete, requiredYears: [k] };
     }
-    const p = periods.find((x) => x.label === k);
-    const required = requiredFor(k);
+    const p = period ?? periods.find((x) => x.label === k);
+    const required = requiredForPeriod(p);
     for (const iso of isoList) {
       const r = computeExternalValue({
         basisId, iso, caYm: caYmOf(iso), gdpYm: gdpByIso.get(iso), resYm: resYmOf(iso),
@@ -488,6 +488,17 @@ export async function buildExternalMovement(db, options = {}) {
     kind: isAnnual ? 'annual' : 'period',
     observed,
     likeForLike,
+    ...(isAnnual && options.annual && E - S < 100 ? { annualSeries: projectAnnualUniverse({
+      start: S, end: E, observed, likeForLike, common: lflCandidate, focusIso3,
+      valuesAt: year => valuesFor(allIsos, year).values,
+      benchmark: (values, focus) => externalLeaveOneOut(values, focus, base.basis.benchmarkType),
+    }) } : {}),
+    ...(!isAnnual && options.annual && E - S < 100 ? { annualSeries: projectPeriodUniverse({
+      start: S, end: E, observed, likeForLike, common: lflCandidate, focusIso3,
+      boundary: basisId === EXTERNAL_BASES.RES_CHANGE ? 'endpoints' : 'start_excluded',
+      valuesAt: year => valuesFor(allIsos, null, { s: S, e: year }).values,
+      benchmark: (values, focus) => externalLeaveOneOut(values, focus, base.basis.benchmarkType),
+    }) } : {}),
     likeForLikeUniverseSize: lflCandidate.length,
     descriptive: null,
     verification: { passed: true, checks: [{ check: 'basis_formula_unchanged_across_universes', passed: true }] },

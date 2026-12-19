@@ -93,6 +93,17 @@ test('a non-finite stored value is reported as non-finite, not as missing', () =
   assert.equal(result.reason, YOY_NA_REASONS.NON_FINITE_VALUE);
 });
 
+test('YoY rejects overflow, malformed numbers and missing annual observations', () => {
+  const overflow = computeYoy({ current: Number.MAX_VALUE, previous: Number.MIN_VALUE });
+  assert.equal(overflow.computable, false);
+  assert.equal(overflow.yoyPercent, null);
+  assert.equal(overflow.reason, YOY_NA_REASONS.NON_FINITE_RESULT);
+  assert.equal(computeYoy({ current: '', previous: 100 }).computable, false);
+  const [point] = buildYoySeries([{ year: 2023, value: 100 }, { year: 2024, value: null }], 2024, 2024);
+  assert.equal(point.yoyPercent, null);
+  assert.equal(point.reason, YOY_NA_REASONS.CURRENT_MISSING);
+});
+
 test('computeYoyFromMap reads a Map or a plain object keyed by year', () => {
   assert.equal(computeYoyFromMap(new Map([[2004, 100], [2005, 110]]), 2005).yoyPercent, 10.000000000000009);
   assert.equal(computeYoyFromMap({ 2004: 100, 2005: 110 }, 2005).yoyPercent, 10.000000000000009);

@@ -374,20 +374,18 @@ export async function upsertObservation(db, { countryId, indicatorId, year, valu
  * right after publishing them).
  */
 export async function upsertObservationsInner(db, rows, mapRow = null) {
-  const statement = `
-    INSERT INTO observations (country_id, indicator_id, year, value, value_raw, wb_last_updated, fetched_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+  const conflict = `
     ON CONFLICT(country_id, indicator_id, year) DO UPDATE SET
       value           = excluded.value,
       value_raw       = excluded.value_raw,
       wb_last_updated = excluded.wb_last_updated,
       fetched_at      = excluded.fetched_at
   `;
-  // Phase 6C O1: rows stream through the per-chunk builder; no statement
-  // array for all rows is ever materialized.
-  await batchRun(db, rows, {
-    sql: statement,
-    build: (row) => {
+  // Keep the existing transport bound of 500 rows, but prepare one SQL
+  // statement per 100 rows (700 parameters, below SQLite's 999 legacy limit).
+  // Delta planning upstream still determines the exact writes; no live
+  // observation outside these rows is touched.
+  const argsFor = (row) => {
       const source = mapRow ? mapRow(row) : row;
       const raw =
         source.valueRaw ?? (source.value === null || source.value === undefined ? null : String(source.value));
@@ -403,8 +401,20 @@ export async function upsertObservationsInner(db, rows, mapRow = null) {
         nz(source.wbLastUpdated),
         nowIso(),
       ];
-    },
-  });
+  };
+  for (let offset = 0; offset < rows.length; offset += 500) {
+    const statements = [];
+    const end = Math.min(offset + 500, rows.length);
+    for (let start = offset; start < end; start += 100) {
+      const part = rows.slice(start, Math.min(start + 100, end));
+      statements.push({
+        sql: `INSERT INTO observations (country_id, indicator_id, year, value, value_raw, wb_last_updated, fetched_at)
+          VALUES ${part.map(() => '(?, ?, ?, ?, ?, ?, ?)').join(', ')} ${conflict}`,
+        args: part.flatMap(argsFor),
+      });
+    }
+    await batchRun(db, statements);
+  }
   return rows.length;
 }
 
@@ -1029,18 +1039,19 @@ export async function getEntityAvailabilityRows(db, indicatorId, codes, endYear)
     ORDER BY country_id,year`,[indicatorId,...codes,endYear]);
 }
 
-/** Bounded country history, with a predecessor only for the real GDP leg. */
-export async function getFocusHistoryRows(db, country, metricKeys, startYear, endYear, needsPredecessor) {
+/** Bounded country history with one predecessor for each requested YoY source. */
+export async function getFocusHistoryRows(db, country, metricKeys, startYear, endYear, growthKeys = []) {
   const selectors = metricKeys.map(() => '?').join(', ');
+  const predecessors = growthKeys.length ? growthKeys.map(() => '?').join(', ') : 'NULL';
   return queryAll(db, `
     SELECT i.metric_key AS metricKey, i.code, o.year, o.value, o.value_raw AS valueRaw,
            o.wb_last_updated AS vintage
       FROM indicators i
       JOIN observations o ON o.indicator_id = i.id
      WHERE i.metric_key IN (${selectors}) AND o.country_id = ?
-       AND o.year BETWEEN CASE WHEN ? AND i.metric_key = 'total_constant' THEN ? ELSE ? END AND ?
+       AND o.year BETWEEN CASE WHEN i.metric_key IN (${predecessors}) THEN ? ELSE ? END AND ?
      ORDER BY i.metric_key, o.year
-  `, [...metricKeys, country, Number(needsPredecessor), startYear - 1, startYear, endYear]);
+  `, [...metricKeys, country, ...growthKeys, startYear - 1, startYear, endYear]);
 }
 
 /** How many eligible entities hold a valid value for indicator+year. */
@@ -1932,10 +1943,9 @@ export async function acquireRefreshLock(db, { runId = null, holder = null } = {
 }
 
 /** Release the lock unconditionally (idempotent). Also clears the run association. */
-export async function releaseRefreshLock(db) {
-  await queryRun(db, 'UPDATE refresh_locks SET locked = 0, run_id = NULL, holder = NULL, updated_at = ? WHERE id = 1', [
-    nowIso(),
-  ]);
+export async function releaseRefreshLock(db, holder = null) {
+  await queryRun(db, `UPDATE refresh_locks SET locked = 0, run_id = NULL, holder = NULL, updated_at = ? WHERE id = 1${holder === null ? '' : ' AND holder = ?'}`,
+    holder === null ? [nowIso()] : [nowIso(), holder]);
 }
 
 /**
@@ -1943,18 +1953,34 @@ export async function releaseRefreshLock(db) {
  * Called immediately after startFetchRun so the lock row always identifies
  * the active run. Must only be called while this caller holds the lock.
  */
-export async function setRefreshLockRunId(db, runId) {
-  await queryRun(db, 'UPDATE refresh_locks SET run_id = ?, updated_at = ? WHERE id = 1', [nz(runId), nowIso()]);
+export async function setRefreshLockRunId(db, runId, holder = null) {
+  const result = await queryRun(db, `UPDATE refresh_locks SET run_id = ?, updated_at = ? WHERE id = 1${holder === null ? '' : ' AND locked = 1 AND holder = ?'}`,
+    holder === null ? [nz(runId), nowIso()] : [nz(runId), nowIso(), holder]);
+  return result.changes === 1;
+}
+
+export async function renewRefreshLock(db, holder) {
+  const result = await queryRun(db, 'UPDATE refresh_locks SET updated_at = ? WHERE id = 1 AND locked = 1 AND holder = ?', [nowIso(), holder]);
+  return result.changes === 1;
 }
 
 /**
  * Recover a stale lock (e.g. after a crash left locked = 1 with no live
  * holder). Releases it and returns the previous row for the audit trail.
  */
-export async function forceReleaseRefreshLock(db, reason = null) {
-  const previous = await refreshLockStatus(db);
-  await releaseRefreshLock(db);
-  return { previous, reason };
+export async function forceReleaseRefreshLock(db, reason = null, expected = null) {
+  return transaction(db, async tx => {
+    const previous = await refreshLockStatus(tx);
+    if (expected && (!previous?.locked || previous.holder !== expected.holder || previous.runId !== expected.runId || previous.updatedAt !== expected.updatedAt)) {
+      return { previous, reason, skipped: true };
+    }
+    if (previous?.locked && previous.runId != null) {
+      await queryRun(tx, `UPDATE fetch_runs SET status = 'failed', completed_at = ?, error_message = ?
+        WHERE id = ? AND status = 'running'`, [nowIso(), 'Refresh interrupted before completion; the previous published dataset remains available.', previous.runId]);
+    }
+    if (previous?.locked) await releaseRefreshLock(tx);
+    return { previous, reason, skipped: !previous?.locked };
+  });
 }
 
 // ============================================================

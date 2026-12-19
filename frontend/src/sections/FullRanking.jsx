@@ -6,12 +6,12 @@
 
 import { useEffect, useState } from 'react';
 import { api } from '../api/client.js';
-import { METRICS, metricTitle } from '../config/metrics.js';
+import { METRICS, metricDecimals, metricTitle } from '../config/metrics.js';
 import { useApi } from '../hooks/useApi.js';
 import { useDebouncedValue } from '../hooks/useDebouncedValue.js';
 import { Section, StatusBlock, Pagination, UnavailableState } from '../components/ui.jsx';
 import SearchField from '../components/SearchField.jsx';
-import { RankedObservation, RankingSummary, RankingTable } from '../components/RankingEvidence.jsx';
+import { RankedObservation, RankingContextChart, RankingSummary, RankingTable } from '../components/RankingEvidence.jsx';
 
 // Must stay identical to backend parseRankQuery (domain/ranking.js).
 // Message-only use: the backend performs the actual rank lookup.
@@ -165,6 +165,9 @@ export default function FullRanking({ year, metricKey, country, focusName }) {
           ) : null}
         </>
       ) : null}
+      {!loading && !error ? <RankingContextChart rows={data?.focusContext} country={data?.focus?.country ?? focusName}
+        unit={data?.metric?.unit} decimals={metricDecimals(metricKey)} valueKey="rawValue"
+        year={year} denominator={data?.total} /> : null}
     </Section>
   );
 }

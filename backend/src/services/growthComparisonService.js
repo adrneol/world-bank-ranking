@@ -20,6 +20,7 @@ import {
   countEligibleCountries,
   getCountriesByIso3List,
   getEligibleObservationsForYears,
+  getEligibleObservationsRange,
   getIndicatorByMetricKey,
   getLatestFetchRun,
   getMetricYears,
@@ -30,6 +31,7 @@ import {
   GROWTH_POPULATION_LABEL,
   GROWTH_REASON_DESCRIPTIONS,
   buildGrowthComparison,
+  growthTrajectory,
   verifyGrowthComparison,
 } from '../domain/growthComparison.js';
 import { describeMetric, formatPercentagePoints, formatPercent, formatValue } from '../domain/format.js';
@@ -282,8 +284,20 @@ export async function buildGrowthComparisonResponse(db, options = {}) {
 
   // One atomic read for all selected years (no year-1 fetch: interval bases
   // are the selected endpoints themselves).
-  const allRows = await getEligibleObservationsForYears(db, indicator.id, requiredYears);
-  const rowsFor = (y) => allRows.filter((r) => r.year === y);
+  const from = Math.min(yearA, yearB);
+  const to = Math.max(yearA, yearB);
+  const includeAnnual = options.annual && to - from < 100;
+  const observations = includeAnnual
+    ? await getEligibleObservationsRange(db, indicator.id, from, to)
+    : await getEligibleObservationsForYears(db, indicator.id, requiredYears);
+  const rowsByYear = new Map();
+  for (const row of observations) {
+    if (!rowsByYear.has(row.year)) rowsByYear.set(row.year, []);
+    rowsByYear.get(row.year).push(row);
+  }
+  const rowsFor = (year) => rowsByYear.get(year) ?? [];
+  const selected = new Set(requiredYears);
+  const allRows = includeAnnual ? observations.filter(row => selected.has(row.year)) : observations;
   const toDomain = (rows) =>
     rows.map((r) => ({ iso3: r.iso3, name: r.name, value: r.value, valueRaw: r.valueRaw }));
 
@@ -324,6 +338,26 @@ export async function buildGrowthComparisonResponse(db, options = {}) {
     resolved: metaRows.length,
   });
 
+  let annualGrowth = includeAnnual ? growthTrajectory(comparison, rowsByYear) : null;
+  let trajectoryIssue = null;
+  if (annualGrowth) {
+    const endpointsMatch = intervals.every(key => {
+      const interval = comparison.intervals[key];
+      const axis = annualGrowth[key === 'AM' ? 'AB' : key];
+      const point = axis?.find(({ year }) => year === interval.endYear);
+      if (!point) return false;
+      return point.focus === interval.indiaGrowthPercent &&
+        point.observed === interval.peerAvgObserved &&
+        point.common === interval.peerAvgCommon &&
+        point.observedCount === interval.peerCountObserved &&
+        point.commonCount === interval.peerCountCommon &&
+        [point.focus, point.observed, point.common].every(value => value == null || Number.isFinite(value));
+    });
+    if (!endpointsMatch) {
+      trajectoryIssue = 'ANNUAL_TRAJECTORY_MISMATCH';
+      annualGrowth = null;
+    }
+  }
   const allChecks = [...verification.checks, ...serviceChecks];
   const passed = allChecks.every((c) => c.status === 'pass');
   if (!passed) {
@@ -563,6 +597,8 @@ export async function buildGrowthComparisonResponse(db, options = {}) {
     },
     focusMovement: {
       growth,
+      ...(annualGrowth ? { annualGrowth } : {}),
+      ...(trajectoryIssue ? { trajectoryIssue } : {}),
       rankMeaning: 'rank_1_is_highest_growth',
       signConvention: {
         growthValues: 'positive_means_the_value_increased_over_the_interval',

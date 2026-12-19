@@ -104,6 +104,36 @@ export function peerAverageGrowth(rows, focusIso3) {
   return { mean: sum / peers.length, count: peers.length };
 }
 
+/** Annual endpoint comparisons against the selected start and fixed common cohort. */
+export function growthTrajectory(comparison, rowsByYear) {
+  const focus = comparison.focusIso3;
+  const common = new Set(comparison.members.common);
+  const commonPeerCount = common.size - Number(common.has(focus));
+  return Object.fromEntries(['AB', 'MB'].flatMap((key) => {
+    const interval = comparison.intervals[key];
+    if (!interval) return [];
+    const { startYear, endYear } = interval;
+    const base = rowsByYear.get(startYear);
+    const points = [];
+    for (let year = startYear; year <= endYear; year += 1) {
+      const { rows } = buildYoyRows(rowsByYear.get(year), base);
+      const focusGrowth = rows.find(row => row.iso3 === focus)?.yoyPercent ?? null;
+      const observed = peerAverageGrowth(rows, focus);
+      const fixed = peerAverageGrowth(rows.filter(row => common.has(row.iso3)), focus);
+      points.push({
+        year,
+        focus: focusGrowth,
+        focusCommon: common.has(focus) ? focusGrowth : null,
+        observed: observed.mean,
+        observedCount: observed.count,
+        common: fixed.count === commonPeerCount ? fixed.mean : null,
+        commonCount: fixed.count,
+      });
+    }
+    return [[key, points]];
+  }));
+}
+
 /**
  * Pair one interval's growth rows from stored level observations.
  *

@@ -20,11 +20,29 @@ import {
   describeUniverseRule,
   isMember,
   normalizeIso3,
+  projectAnnualUniverse,
   toCountryRow,
 } from '../src/domain/universe.js';
 
 const universe = buildUniverse([...EDGE_METADATA, ...EDGE_BLANK_METADATA]);
 const index = createUniverseIndex(universe);
+
+test('annual projection keeps the selected peer cohort and refuses non-finite observations', () => {
+  const snapshots = [2020, 2022].map(year => ({ year, focus: { value: 100, benchmark: 25, benchmarkPeerCount: 2 } }));
+  const result = projectAnnualUniverse({
+    start: 2020, end: 2022, observed: snapshots, likeForLike: snapshots,
+    common: ['IND', 'USA', 'BGD'], focusIso3: 'IND',
+    valuesAt: () => [{ iso3: 'IND', value: 100 }, { iso3: 'USA', value: 20 },
+      { iso3: 'BGD', value: Infinity }, { iso3: 'CHN', value: 40 }],
+    benchmark: values => {
+      const peers = values.filter(row => row.iso3 !== 'IND');
+      return { computable: true, benchmark: peers.reduce((sum, row) => sum + row.value, 0) / peers.length };
+    },
+  });
+  assert.deepEqual(result.observed.map(({ benchmark }) => benchmark), [25, 30, 25]);
+  assert.deepEqual(result.common.map(({ benchmark }) => benchmark), [25, null, 25]);
+  assert.equal(result.common[1].peerCount, 1);
+});
 
 test('aggregate exclusion: region.id "NA"', () => {
   const verdict = classifyEntity({ id: 'WLD', name: 'World', region: { id: 'NA', value: 'Aggregates' } });

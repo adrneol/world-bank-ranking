@@ -6,11 +6,14 @@
 
 import { Fragment } from 'react';
 import { api } from '../api/client.js';
-import { METRICS, metricKeysForSubject, subjectLabel } from '../config/metrics.js';
+import { METRICS, metricDecimals, metricKeysForSubject, subjectLabel } from '../config/metrics.js';
 import { useApi } from '../hooks/useApi.js';
 import { formatRank, formatYoy } from '../utils/format.js';
 import { Section, StatusBlock } from '../components/ui.jsx';
 import { AnalyticalTable, MeasurementHeading } from '../components/AnalyticalTable.jsx';
+import AnnualChart from '../components/charts/AnnualChart.jsx';
+import ChartCard from '../components/charts/ChartCard.jsx';
+import { annualSeries } from '../components/charts/chartData.js';
 
 function MetricCell({ cell }) {
   if (!cell || !cell.available) {
@@ -40,7 +43,7 @@ function MetricCell({ cell }) {
   );
 }
 
-export default function YearlyTable({ startYear, endYear, subject = 'gdp_per_capita', country, focusName = country ?? 'Selected economy' }) {
+export default function YearlyTable({ startYear, endYear, subject = 'gdp_per_capita', metricKey, country, focusName = country ?? 'Selected economy' }) {
   const keys = metricKeysForSubject(subject);
   const depsKey = `yearly:${startYear ?? ''}:${endYear ?? ''}:${subject}:${country}`;
   const { data, loading, error, retry } = useApi(
@@ -52,6 +55,10 @@ export default function YearlyTable({ startYear, endYear, subject = 'gdp_per_cap
   const rows = data?.rows ?? [];
   const empty = !loading && !error && rows.length === 0;
   const displayName = data?.focus?.name ?? focusName;
+  const selectedMetric = keys.includes(metricKey) ? metricKey : keys[0];
+  const meta = METRICS[selectedMetric];
+  const unit = (meta?.unitLong ?? meta?.unit ?? '') + (subject === 'gdp_per_capita' ? ' per person' : '');
+  const history = rows.map(row => ({ x: row.year, value: row[selectedMetric]?.available ? row[selectedMetric].indiaValue : null }));
 
   return (
     <Section
@@ -110,6 +117,12 @@ export default function YearlyTable({ startYear, endYear, subject = 'gdp_per_cap
             </tbody>
           </table>
         </AnalyticalTable>
+      ) : null}
+      {!loading && !error && history.some(point => Number.isFinite(point.value)) ? (
+        <ChartCard title={`${displayName} · ${meta.shortTitle}`} unit={unit}>
+          <AnnualChart series={annualSeries(history, [{ key: 'value', label: meta.shortTitle }])}
+            unit={unit} decimals={metricDecimals(selectedMetric)} referenceYears={[startYear, endYear]} />
+        </ChartCard>
       ) : null}
       {!loading && !error && rows.length > 0 ? (
         <p className="footnote">

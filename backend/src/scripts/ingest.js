@@ -12,7 +12,8 @@
  *
  * Safety: when the resolved backend is Turso Cloud, the ingest refuses to
  * run unless --force is passed, so local testing cannot accidentally rewrite
- * production data. Use DB_MODE=local for ordinary development.
+ * production data. A configured Turso synchronization peer is guarded too;
+ * leave the Turso URL empty for ordinary isolated local development.
  *
  * Phase 8E concurrency rule: STOP the local backend server before running
  * this direct CLI against the same local SQLite file. While a server is
@@ -28,6 +29,7 @@ import config, { METRICS, PRODUCTION_METRIC_KEYS } from '../config.js';
 import { closeDb, describeDbTarget, getDb, initDatabase, pingDatabase } from '../db/index.js';
 import { countObservations, getYearRange } from '../db/repository.js';
 import { refreshData } from '../wb/ingest.js';
+import { createRefreshTargets } from '../services/refreshTargets.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -49,7 +51,7 @@ function parseArgs(argv) {
  * SQLite targets always proceed. Pure predicate for direct unit testing.
  */
 export function shouldProceed(target, args) {
-  if (target?.mode === 'turso' && args?.force !== true) return false;
+  if ((target?.mode === 'turso' || target?.replicaTurso) && args?.force !== true) return false;
   return true;
 }
 
@@ -74,10 +76,10 @@ async function main() {
     `  Database backend: ${target.mode}` +
       (target.mode === 'turso' ? ` (${target.host ?? 'unknown host'})` : ` (${target.file})`),
   );
-  if (!shouldProceed(target, args)) {
+  if (!shouldProceed({ ...target, replicaTurso: Boolean(config.tursoDatabaseUrl) }, args)) {
     console.error('');
-    console.error('  REFUSED: this ingest targets the Turso Cloud database.');
-    console.error('  Re-run with --force to confirm a production write, or set DB_MODE=local.');
+    console.error('  REFUSED: the configured refresh includes Turso Cloud.');
+    console.error('  Re-run with --force to confirm a remote write. A standalone local configuration has no Turso URL.');
     closeDb();
     process.exitCode = 2;
     return;
@@ -86,13 +88,16 @@ async function main() {
   await pingDatabase(db);
   const before = await countObservations(db);
 
-  const summary = await refreshData({
+  const sync = createRefreshTargets({ current: db, provider: target.mode === 'turso' ? 'turso' : 'sqlite', isProduction: process.env.NODE_ENV === 'production' });
+  let summary;
+  try { summary = await refreshData({
     startYear: args.start,
     endYear: args.end,
     trigger: 'script',
     db,
+    sync,
     onWarn: (w) => console.warn(`  [warn] ${w.message}`),
-  });
+  }); } finally { await sync.close(); }
 
   const after = await countObservations(db);
   const range = await getYearRange(db);

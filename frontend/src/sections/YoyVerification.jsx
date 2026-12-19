@@ -9,6 +9,7 @@ import { METRICS, metricTitle } from '../config/metrics.js';
 import { useApi } from '../hooks/useApi.js';
 import { formatYoy } from '../utils/format.js';
 import { Section, StatusBlock } from '../components/ui.jsx';
+import { RankingContextChart } from '../components/RankingEvidence.jsx';
 
 function YoyTable({ focus, above, below, metricKey }) {
   const rows = [
@@ -122,6 +123,8 @@ export default function YoyVerification({ year, metricKey, neighbors, country, f
             </div>
           </dl>
           <YoyTable focus={data.focus} above={data.above} below={data.below} metricKey={metricKey} />
+          <RankingContextChart rows={[...(data.above ?? []), { ...data.focus, isFocus: true }, ...(data.below ?? [])]}
+            country={displayName} unit="%" decimals={2} valueKey="yoyPercent" year={year} denominator={data.denominator} />
         </>
       ) : null}
     </Section>

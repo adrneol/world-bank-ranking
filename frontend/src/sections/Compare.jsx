@@ -25,7 +25,7 @@ import BarComparisonChart from '../components/charts/BarComparisonChart.jsx';
 import ChartCard from '../components/charts/ChartCard.jsx';
 import IntervalLineChart from '../components/charts/IntervalLineChart.jsx';
 import AnnualChart from '../components/charts/AnnualChart.jsx';
-import { ChartTypeToggle, HistoryWindowControls } from '../components/charts/ChartControls.jsx';
+import { ChartTypeToggle, HistoryWindowControls, SegmentedControl } from '../components/charts/ChartControls.jsx';
 import { calendarYears, historyPreset, scaleDetailFor } from '../components/charts/chartData.js';
 import { formatAnnualReadout } from '../components/charts/chartFormat.js';
 import { AnalyticalTable, MeasurementHeading } from '../components/AnalyticalTable.jsx';
@@ -44,6 +44,7 @@ import {
 } from '../components/ui.jsx';
 import {
   COMPARE_OPERATIONS,
+  METRICS,
   comparePeriodRequirements,
   resolveCanonicalMetric,
   SUBJECTS,
@@ -436,8 +437,8 @@ function ComparisonResult({ data, metricKey }) {
 
 function intervalObservationCell(entry, metricKey, compact = false) {
   if (!entry?.available) return 'Missing';
-  const value = compact ? resultAmount(entry.value, entry.unit, metricKey, { compact: isTotalGdp(metricKey) }) : formatValuePlain(entry.value, metricKey);
-  if (!entry.complete) {
+  const value = compact ? resultAmount(entry.value, entry.unit, metricKey, { compact: isTotalGdp(metricKey) }) : exactChartValue(entry.value, metricDecimals(metricKey));
+  if (entry.complete === false) {
     const missing = entry.missingIso3?.length ? `: ${entry.missingIso3.join(', ')}` : entry.missingCount ? `: ${entry.missingCount} member${entry.missingCount === 1 ? '' : 's'} missing` : '';
     return `${value} · Partial coverage${missing}`;
   }
@@ -455,6 +456,7 @@ function intervalEntityResultAvailable(interval, slot) {
 }
 
 function MissingObservationSummary({ interval, allIntervals, entities, metric }) {
+  if (interval.basisPeriod) return null; // Source-leg evidence and the basis-specific reason are shown below.
   const missing = ['a', 'b'].flatMap((slot) => (interval.observations?.[slot] ?? [])
     .filter((entry) => !entry.available)
     .map((entry) => ({ slot, year: entry.year })));
@@ -481,6 +483,33 @@ function MissingObservationSummary({ interval, allIntervals, entities, metric })
 }
 
 function IntervalObservations({ interval, metricKey, labelA, labelB }) {
+  if (interval.basisDriven) {
+    const legsBySlot = Object.fromEntries(['a','b'].map(slot => {
+      const legs = new Map();
+      for (const observation of interval.observations?.[slot] ?? []) {
+        for (const [key, values] of Object.entries(observation.sourceValues ?? {})) {
+          if (!legs.has(key)) legs.set(key, new Map());
+          for (const value of values) legs.get(key).set(value.year, value.value);
+        }
+      }
+      return [slot, legs];
+    }));
+    const keys = [...new Set([...legsBySlot.a.keys(), ...legsBySlot.b.keys()])];
+    const years = interval.requiredObservationYears ?? [];
+    return <details className="compare-interval-inputs">
+      <summary>Show {years.length} required annual observations and source legs</summary>
+      <AnalyticalTable label={`${intervalPeriod(interval)} source observations`}>
+        <table className="table">
+          <thead><tr><th scope="col">Year</th><th scope="col">Source indicator and unit</th><th scope="col" className="num">{labelA}</th><th scope="col" className="num">{labelB}</th></tr></thead>
+          <tbody>{years.flatMap(year => keys.map(key => <tr key={`${year}-${key}`}>
+            <th scope="row">{year}</th><td>{key} · {METRICS[key]?.indicatorCode} · {METRICS[key]?.unit}</td>
+            <td className="num">{exactChartValue(legsBySlot.a.get(key)?.get(year))}</td><td className="num">{exactChartValue(legsBySlot.b.get(key)?.get(year))}</td>
+          </tr>))}</tbody>
+        </table>
+      </AnalyticalTable>
+      <p className="footnote">These are the required source values used for the selected formula. Missing legs and invalid denominators can prevent calculation.</p>
+    </details>;
+  }
   const years = [...new Set([...(interval.observations?.a ?? []), ...(interval.observations?.b ?? [])].map((entry) => entry.year))]
     .sort((a, b) => a - b);
   if (years.length === 0) return null;
@@ -516,6 +545,11 @@ function IntervalEntityDetail({ slot, entity, result, interval, metricKey, label
   const endObservation = interval.observations?.[slot]?.find((entry) => entry.year === interval.end);
   const showResult = (value, unit) => resultAmount(value, unit, metricKey, { compact: isTotalGdp(metricKey) });
   const periodInputs = isPeriodGrowth ? result : null;
+  const absolute = interval.absolute?.[slot];
+  const absoluteChange = absolute ? <div><dt>Absolute change</dt><dd>
+    {resultAmount(absolute.value, absolute.unit, metricKey, { signed: true, compact: isTotalGdp(metricKey) })}
+    {subjectOf(metricKey) === 'gdp_per_capita' ? ' per person' : ''}
+  </dd></div> : null;
   return (
     <section className="compare-interval-entity" aria-label={`${label} interval details`}>
       <h4>{label} <EntityBadge kind={entity?.kind} /></h4>
@@ -526,6 +560,7 @@ function IntervalEntityDetail({ slot, entity, result, interval, metricKey, label
             <div><dt>Required observations</dt><dd>{(interval.requiredObservationYears ?? []).join(', ') || 'None'}</dd></div>
             {result?.rank ? <div><dt>Application-derived position</dt><dd>{rankText(result, entity)}</dd></div> : null}
           </dl>
+          {!result?.computable ? <UnavailableState reason={result?.reason} hint="The selected basis requires complete source legs and a valid denominator." /> : null}
           <details className="compare-evidence">
             <summary>Source observations</summary>
             <div className="compare-evidence-body">
@@ -542,6 +577,7 @@ function IntervalEntityDetail({ slot, entity, result, interval, metricKey, label
             <div><dt>{interval.start} application-derived position</dt><dd>{rankText(startObservation, entity)}</dd></div>
             <div><dt>{interval.end} observation</dt><dd>{intervalObservationCell(endObservation, metricKey, true)}</dd></div>
             <div><dt>{interval.end} application-derived position</dt><dd>{rankText(endObservation, entity)}</dd></div>
+            {absoluteChange}
           </dl>
           <p className="footnote">Level reports the selected-series observation and application-derived country position at each endpoint. These positions are not official World Bank ranks.</p>
         </>
@@ -567,8 +603,8 @@ function IntervalEntityDetail({ slot, entity, result, interval, metricKey, label
       ) : isPeriodStatistic ? (
         <>
           <dl className="compare-detail-list">
-            <div><dt>{interval.start} beginning observation</dt><dd>{intervalObservationCell(startObservation, metricKey)} {startObservation?.unit ?? ''}</dd></div>
-            <div><dt>{interval.end} ending observation</dt><dd>{intervalObservationCell(endObservation, metricKey)} {endObservation?.unit ?? ''}</dd></div>
+            <div><dt>{interval.start} beginning observation</dt><dd>{intervalObservationCell(startObservation, metricKey, true)}</dd></div>
+            <div><dt>{interval.end} ending observation</dt><dd>{intervalObservationCell(endObservation, metricKey, true)}</dd></div>
             <div><dt>{operationLabel(operation)}</dt><dd>{result?.computable ? showResult(result.value, result.unit ?? interval.unit) : 'Unavailable'}</dd></div>
             {interval.kind === 'movement_period' ? <div><dt>Application-derived position</dt><dd>{rankText(result, entity)}</dd></div> : null}
             <div><dt>Required annual observations</dt><dd>{(interval.requiredObservationYears ?? interval.observations?.[slot]?.map((entry) => entry.year) ?? []).join(', ') || 'None'}</dd></div>
@@ -579,9 +615,10 @@ function IntervalEntityDetail({ slot, entity, result, interval, metricKey, label
       ) : (
         <>
           <dl className="compare-detail-list">
-            <div><dt>{isPeriodComponent ? `Period total [${interval.start}, ${interval.end})` : `${interval.start} observation`}</dt><dd>{isPeriodComponent ? (result?.computable ? showResult(result.value, result.unit ?? interval.unit) : 'Unavailable') : `${intervalObservationCell(startObservation, metricKey)} ${startObservation?.unit ?? ''}`}</dd></div>
-            {!isPeriodComponent ? <div><dt>{interval.end} observation</dt><dd>{`${intervalObservationCell(endObservation, metricKey)} ${endObservation?.unit ?? ''}`}</dd></div> : null}
+            <div><dt>{isPeriodComponent ? `Period total [${interval.start}, ${interval.end})` : `${interval.start} observation`}</dt><dd>{isPeriodComponent ? (result?.computable ? showResult(result.value, result.unit ?? interval.unit) : 'Unavailable') : intervalObservationCell(startObservation, metricKey, true)}</dd></div>
+            {!isPeriodComponent ? <div><dt>{interval.end} observation</dt><dd>{intervalObservationCell(endObservation, metricKey, true)}</dd></div> : null}
             <div><dt>{isPeriodComponent ? 'Period-total component' : operationLabelFromInterval(interval.kind)}</dt><dd>{result?.computable ? showResult(result.value, result.unit ?? interval.unit) : 'Unavailable'}</dd></div>
+            {absoluteChange}
           </dl>
           {!result?.computable ? <UnavailableState reason={result?.reason} hint={result?.description ?? 'The required observations are incomplete or the formula is not valid for these values.'} /> : null}
           {result?.computable ? <p className="footnote">{describeIntervalResult(result, interval, operation, metricKey)}</p> : null}
@@ -701,7 +738,11 @@ function IntervalAnalysis({ data, metricKey, countryNames, analysisLabel, chartT
           </article>
         );
       })}
-      <IntervalResultChart intervals={intervals} operation={data.operation} analysisLabel={analysisLabel} labelA={labelA} labelB={labelB} metricKey={metricKey} mode={data.mode} chartType={chartType} onChartType={onChartType} />
+      {data.results.comparison.trajectoryIssue ? (
+        <StatusBlock sectionName="annual chart" error={{ message: 'The series could not be verified against the interval results.' }} />
+      ) : (
+        <IntervalResultChart intervals={intervals} operation={data.operation} analysisLabel={analysisLabel} labelA={labelA} labelB={labelB} metricKey={metricKey} mode={data.mode} chartType={chartType} onChartType={onChartType} />
+      )}
     </div>
   );
 }
@@ -712,6 +753,7 @@ function showIntervalGap(gap, metricKey, fallbackUnit) {
 }
 
 function IntervalResultChart({ intervals, operation, analysisLabel, labelA, labelB, metricKey, mode, chartType, onChartType }) {
+  const [periodView, setPeriodView] = useResearchPreference(`compare:${metricKey}:${operation}:period-view`, 'interval');
   const chartIntervals = intervals.filter((interval) => {
     if (interval.kind === 'level') return false;
     if (operation === 'period_total_growth') return interval.kind === 'period_total_growth';
@@ -722,8 +764,34 @@ function IntervalResultChart({ intervals, operation, analysisLabel, labelA, labe
   if (units.size > 1) return null;
   const unit = units.values().next().value ?? chartIntervals[0].unit ?? null;
   const decimals = changeDecimals(unit, metricKey);
-  const formatTooltip = (value) => formatAnnualReadout(value, unit, decimals);
+  const formatTooltip = (value) => Number.isFinite(value) ? formatAnnualReadout(value, unit, decimals) : 'Unavailable';
   const title = analysisLabel ?? operationLabel(operation);
+  const annual = chartIntervals.filter(interval => interval.annual?.some(point => point.a != null || point.b != null))
+    .sort((a, b) => a.start - b.start);
+  const running = annual.some(interval => interval.annualKind === 'running_period');
+  const boundary = annual.find(interval => interval.annualKind === 'running_period')?.boundary;
+  const viewControl = running ? <SegmentedControl label="Chart period view" value={periodView} onChange={setPeriodView}
+    options={[[ 'interval', 'Selected periods' ], ['annual', 'Annual trajectory']]} /> : null;
+  if (annual.length && (!running || periodView === 'annual')) {
+    const plots = annual.flatMap(({ id, start, annual: points }) => [['a', labelA], ['b', labelB]].map(([key, label]) => ({
+      id: id + key,
+      label: annual.length > 1 ? label + ' · from ' + start : label,
+      points: points.map(point => ({ x: point.year, y: point[key] })),
+    })));
+    return <ChartCard title={title} unit={unit} summary={`${title} for ${labelA} and ${labelB}`}>
+      {viewControl}
+      {running ? <p className="chart-note">Each trajectory applies the selected period method from its reference year to each ending boundary. {boundary?.inclusiveStart === false ? 'The start is excluded and the end is included.' : boundary?.inclusiveEnd === false ? 'The start is included and the end is excluded.' : 'Both boundary years are included.'} The final point reconciles with the selected interval result.</p> : null}
+      <AnnualChart series={plots} unit={unit} decimals={decimals} zeroLine
+        chartType={chartType} onChartType={onChartType}
+        referenceYears={chartIntervals.flatMap(({ start, end }) => [start, end])} />
+      <ChartDataFallback label="annual comparison values"
+        columns={[{ header: 'Reference year' }, { header: 'Year' }, { header: labelA, unit }, { header: labelB, unit }]}
+        rows={annual.flatMap(({ start, annual: points }) => points.map(({ year, a, b }) => [
+          start, year, exactChartValue(a), exactChartValue(b),
+        ]))} />
+    </ChartCard>;
+  }
+  const intervalType = chartType ?? 'bar';
   const entries = chartIntervals.map((interval) => ({
     x: intervalPeriod(interval),
     A: interval.a?.computable ? interval.a.value : null,
@@ -735,8 +803,9 @@ function IntervalResultChart({ intervals, operation, analysisLabel, labelA, labe
       unit={unit}
       summary={`${title} for ${labelA} and ${labelB}, ${mode === 'like_for_like' ? 'like-for-like' : 'observed'}, by interval`}
     >
-      <ChartTypeToggle value={chartType} onChange={onChartType} lineLabel="Point chart" />
-      {chartType === 'line'
+      {viewControl}
+      <ChartTypeToggle value={intervalType} onChange={onChartType} lineLabel="Point chart" />
+      {intervalType === 'line'
         ? <IntervalLineChart entries={entries} series={[{ key: 'A', label: labelA }, { key: 'B', label: labelB }]} unit={unit} decimals={decimals} formatTooltip={formatTooltip} />
         : <BarComparisonChart entries={entries} series={[{ key: 'A', label: labelA }, { key: 'B', label: labelB }]} unit={unit} decimals={decimals} formatTooltip={formatTooltip} tickUnit={compareCurrencySymbol(unit) ? unit : null} />}
       <CompareScaleDetail entries={entries} labelA={labelA} labelB={labelB} unit={unit} />
@@ -781,7 +850,9 @@ function ResultChart({ data, metricKey, countryNames, chartType, onChartType }) 
   const title = `${labelA} vs ${labelB}`;
   const summary = `${title} — stored observations, ${from} to ${to} (${mode === 'like_for_like' ? 'like-for-like' : 'observed'})`;
   const plots = [{ id: 'A', label: labelA, map: mapA }, { id: 'B', label: labelB, map: mapB }]
-    .map(({ id, label, map }) => ({ id, label, points: visibleYears.map((x) => ({ x, y: map.get(x)?.value ?? null })) }));
+    .map(({ id, label, map }) => ({ id, label, points: visibleYears.map((x) => ({
+      x, y: map.get(x)?.complete === false ? null : map.get(x)?.value ?? null,
+    })) }));
   const rows = visibleYears.map((year) => [String(year), ...[mapA, mapB].map((map, index) => {
     const value = map.get(year)?.value;
     if (!Number.isFinite(value)) return <span key={index} className="trajectory-missing" aria-label="Missing observation">—</span>;
@@ -799,7 +870,7 @@ function ResultChart({ data, metricKey, countryNames, chartType, onChartType }) 
         <HistoryWindowControls years={allYears} from={from} to={to} idPrefix="cmp-chart"
           onChange={(next) => setChartRange({ key: rangeKey, ...next })} reset={() => setChartRange(null)} />
         <p className="chart-period-caption">Displayed period: {from}–{to}. This window changes the chart and its evidence only.</p>
-        <AnnualChart series={plots} unit={basis} decimals={decimals} chartType={chartType} onChartType={onChartType}
+        <AnnualChart series={plots} unit={basis} decimals={decimals} chartType={chartType} onChartType={onChartType} referenceYears={requestedYears}
           />
       </ChartCard>
       <ChartDataFallback label="trajectory values" className="trajectory-evidence" regionName="Trajectory stored observations by year"
@@ -828,8 +899,12 @@ function CompareScaleDetail({ entries, labelA, labelB, unit }) {
   );
 }
 
-function exactChartValue(value) {
-  return value == null ? '—' : Number(value).toLocaleString('en-US', { maximumSignificantDigits: 21 });
+function exactChartValue(value, minimumDecimals = 0) {
+  if (value == null || !Number.isFinite(Number(value))) return '—';
+  const exact = Number(value).toLocaleString('en-US', { maximumSignificantDigits: 21 });
+  if (!minimumDecimals) return exact;
+  const [whole, fraction = ''] = exact.split('.');
+  return `${whole}.${fraction.padEnd(minimumDecimals, '0')}`;
 }
 
 export default function Compare({
@@ -885,8 +960,7 @@ export default function Compare({
           ? selectedBasis.disabledReason ?? 'This Basis is not available for the selected entities.'
           : '';
   const [chartTypeChoice, setChartTypeChoice] = useResearchPreference('compare:type',null);
-  const defaultChartType = effectiveOperation === 'level' ? 'line' : 'bar';
-  const chartType = chartTypeChoice ?? defaultChartType;
+  const chartType = chartTypeChoice;
   const setChartType = (type) => setChartTypeChoice(type);
   const availableBasisFor = (nextMetric, keep = basisId) => {
     const options = compareMethodOptions(nextMetric, entityObjA, entityObjB, yearA, yearC ?? yearB);
@@ -1184,6 +1258,11 @@ export default function Compare({
 function CompareError({ error, onRetry }) {
   const code = error?.code ?? 'REQUEST_ERROR';
   const unsupported = /UNSUPPORTED|NOT_AGGREGATABLE|NO_OFFICIAL_AGGREGATE|INVALID/.test(code);
+  const deterministic = unsupported || /MISSING_REQUIRED_DATA|NEGATIVE_BASE|NON_POSITIVE_BASE/.test(code);
+  if (!deterministic) return <>
+    <StatusBlock error={{ message: chronology(error?.message ?? 'Comparison failed.') }} sectionName="comparison" onRetry={onRetry} />
+    <p className="footnote mono">{code}</p>
+  </>;
   return (
     <>
       <UnavailableState
@@ -1192,16 +1271,9 @@ function CompareError({ error, onRetry }) {
         hint={
           unsupported
             ? 'This combination is not mathematically supported. Adjust the entities, metric or analysis above.'
-            : 'Check the builder selections or retry.'
+            : 'Review the selected periods and required source observations.'
         }
       />
-      {onRetry ? (
-        <p>
-          <button type="button" className="btn btn-secondary" onClick={onRetry}>
-            Retry
-          </button>
-        </p>
-      ) : null}
     </>
   );
 }

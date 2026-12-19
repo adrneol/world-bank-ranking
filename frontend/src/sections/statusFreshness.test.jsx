@@ -120,6 +120,31 @@ describe('status and audit freshness semantics', () => {
     cleanup();
   });
 
+  it.each([1,12,24,48])('displays the effective backend TTL of %i hours', async ttlHours => {
+    stub=stubFetch([['/api/data-status',{...STATUS,ttlHours,ageHours:ttlHours,refreshDue:true,fresh:false}]]);
+    const {container,cleanup}=renderSection(<DataStatus />);
+    await flushReact(act);
+    expect(container.textContent).toContain(`TTL ${ttlHours} h`);
+    expect(container.textContent).toContain('refresh due');
+    expect(container.textContent).toContain('check due');
+    cleanup();
+  });
+
+  it('keeps peer synchronization diagnostics out of the public status view', async () => {
+    stub=stubFetch([['/api/data-status',{...STATUS,database:{provider:'sqlite',label:'Local SQLite'},
+      synchronization:{enabled:true,targets:[{id:'sqlite',state:'current',lastSuccessAt:'2026-09-28T00:25:14Z'},
+        {id:'turso',state:'failed',lastSuccessAt:'2026-09-27T11:00:00Z'}],retryAt:'2026-09-28T01:00:00Z'}}]]);
+    const {container,cleanup}=renderSection(<DataStatus />);
+    await flushReact(act);
+    expect(container.textContent).toContain('Serving database');
+    expect(container.textContent).not.toContain('Database synchronization');
+    expect(container.textContent).not.toContain('Turso · retry pending');
+    expect(container.textContent).not.toContain('27 September 2026, 11:00 UTC');
+    expect(container.textContent).not.toContain('Next retry');
+    expect(stub.calls).toHaveLength(1);
+    cleanup();
+  });
+
   it('status reports the refresh outcome without calling unchanged work "changed"', async () => {
     stub = stubFetch([['/api/data-status', STATUS]]);
     const { container, cleanup } = renderSection(<DataStatus onRefreshed={() => {}} />);

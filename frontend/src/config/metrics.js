@@ -278,6 +278,7 @@ export function hydrateRegistry(payload) {
         // group support, change semantics). Display-only mirrors: the backend
         // remains authoritative; these only decide which actions are offered.
         observationType: entry.observationType ?? null,
+        historyGrowth: entry.historyGrowth === true,
         validChangeTypes: Object.freeze([...(entry.validChangeTypes ?? [])]),
         aggregation: entry.aggregation ?? null,
         rankingDirection: entry.rankingDirection ?? null,
@@ -1016,7 +1017,7 @@ export function compareMethodOptions(metricKey, entityA, entityB, yearA = null, 
       disabled: false,
       disabledReason: null,
     }));
-  return [...movement, ...extras];
+  return [...movement.filter(entry => !entry.disabled), ...extras];
 }
 
 /** Human-readable observation-type label for metric headers. */

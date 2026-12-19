@@ -12,9 +12,11 @@
  */
 
 import { FOCUS_COUNTRY, METRICS } from '../config.js';
+import { projectAnnualUniverse, projectPeriodUniverse, rowsAtYear } from '../domain/universe.js';
 import {
   countCountryGroupsByColumn,
   getEligibleObservationsForYears,
+  getEligibleObservationsRange,
   getIndicatorByMetricKey,
   listCountryIdsByColumn,
   listDistinctCountryColumn,
@@ -232,12 +234,12 @@ export async function buildFxMovement(db, options = {}) {
   // ---- Basis A: annual level (descriptive only; never ranked/benchmarked)
   if (basisId === FX_BASES.LEVEL) {
     const years = hasMid ? [S, M, E] : [S, E];
-    // Phase 7D: endpoint years only (this panel never reads interiors;
-    // getEligibleObservationsForYears returns the identical row multiset in
-    // the same ORDER BY as the filtered range did).
-    const rows = await getEligibleObservationsForYears(db, indicator.id, years);
+    const annual = options.annual && E - S < 100;
+    const rows = annual ? await getEligibleObservationsRange(db, indicator.id, S, E)
+      : await getEligibleObservationsForYears(db, indicator.id, years);
     const byIsoYear = indexByIsoYear(rows);
-    const grouped = applyGroup([...byIsoYear.keys()]);
+    const allIsos = applyGroup([...byIsoYear.keys()]);
+    const grouped = annual ? allIsos.filter(iso => years.some(year => byIsoYear.get(iso).has(year))) : allIsos;
     const pick = (isoList, y) => isoList
       .filter((iso) => (byIsoYear.get(iso) ?? new Map()).has(y))
       .map((iso) => ({ iso3: iso, value: byIsoYear.get(iso).get(y) }));
@@ -262,7 +264,12 @@ export async function buildFxMovement(db, options = {}) {
         ranking: [], universe: 'like-for-like',
       };
     });
-    return { ...base, available: true, reason: null, kind: 'annual', observed, likeForLike, descriptive: null, verification: { passed: true, checks: [{ check: 'basis_formula_unchanged_across_universes', passed: true }] } };
+    return { ...base, available: true, reason: null, kind: 'annual', observed, likeForLike,
+      ...(annual ? { annualSeries: projectAnnualUniverse({
+        start: S, end: E, observed, likeForLike, common: lflIsos, focusIso3,
+        valuesAt: year => rowsAtYear(byIsoYear, allIsos, year),
+      }) } : {}),
+      descriptive: null, verification: { passed: true, checks: [{ check: 'basis_formula_unchanged_across_universes', passed: true }] } };
   }
 
   // ---- Basis B: annual change (needs t-1 and t)
@@ -271,10 +278,14 @@ export async function buildFxMovement(db, options = {}) {
     // Phase 7D: predecessor pairs only (no arbitrary interiors are ever
     // consumed; same row multiset and order as the filtered range).
     const needed = [...new Set(years.flatMap((y) => [y - 1, y]))].sort((a, b) => a - b);
-    const rows = await getEligibleObservationsForYears(db, indicator.id, needed);
+    const annual = options.annual && E - S < 100;
+    const rows = annual ? await getEligibleObservationsRange(db, indicator.id, S - 1, E)
+      : await getEligibleObservationsForYears(db, indicator.id, needed);
     const byIsoYear = indexByIsoYear(rows);
     const nameMap = new Map(rows.map((r) => [String(r.iso3).toUpperCase(), r.name]));
-    const grouped = applyGroup([...byIsoYear.keys()]);
+    const allIsos = applyGroup([...byIsoYear.keys()]);
+    const grouped = annual
+      ? applyGroup([...new Set(rows.filter(row => needed.includes(row.year)).map(row => row.iso3))]) : allIsos;
     const valuesFor = (isoList, y) => {
       const out = [];
       for (const iso of isoList) {
@@ -298,7 +309,12 @@ export async function buildFxMovement(db, options = {}) {
       ...buildFxRankedSection({ values: valuesFor(lflIsos, y), focusIso3, basisId, label: { year: y }, requiredYears: [y - 1, y], unit: '%', metric }),
       universe: 'like-for-like',
     }));
-    return { ...base, available: true, reason: null, kind: 'annual', observed, likeForLike, descriptive: null, verification: { passed: true, checks: [{ check: 'basis_formula_unchanged_across_universes', passed: true }] } };
+    return { ...base, available: true, reason: null, kind: 'annual', observed, likeForLike,
+      ...(annual ? { annualSeries: projectAnnualUniverse({
+        start: S, end: E, observed, likeForLike, common: lflIsos, focusIso3,
+        valuesAt: year => valuesFor(allIsos, year), benchmark: fxLeaveOneOutMedian,
+      }) } : {}),
+      descriptive: null, verification: { passed: true, checks: [{ check: 'basis_formula_unchanged_across_universes', passed: true }] } };
   }
 
   // ---- Basis C: period change (endpoints S/E only) + display-only CAGR
@@ -308,7 +324,8 @@ export async function buildFxMovement(db, options = {}) {
   const needYears = [...new Set(periods.flatMap((p) => [p.s, p.e]))].sort((a, b) => a - b);
   // Phase 7D: endpoints only (period change consumes get(s)/get(e) alone;
   // identical row multiset and order to the filtered range).
-  const rows = await getEligibleObservationsForYears(db, indicator.id, needYears);
+  const rows = options.annual && E - S < 100 ? await getEligibleObservationsRange(db, indicator.id, S, E)
+    : await getEligibleObservationsForYears(db, indicator.id, needYears);
   const byIsoYear = indexByIsoYear(rows);
   const nameMap = new Map(rows.map((r) => [String(r.iso3).toUpperCase(), r.name]));
   const groupedIsos = applyGroup([...byIsoYear.keys()]);
@@ -345,6 +362,11 @@ export async function buildFxMovement(db, options = {}) {
     kind: 'period',
     observed,
     likeForLike,
+    ...(options.annual && E - S < 100 ? { annualSeries: projectPeriodUniverse({
+      start: S, end: E, boundary: 'endpoints',
+      valuesAt: year => valuesFor(groupedIsos, S, year), benchmark: fxLeaveOneOutMedian,
+      observed, likeForLike, common: lflCandidate, focusIso3,
+    }) } : {}),
     likeForLikeUniverseSize: lflCandidate.length,
     descriptive: null,
     verification: { passed: true, checks: [{ check: 'basis_formula_unchanged_across_universes', passed: true }] },

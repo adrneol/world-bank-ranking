@@ -12,7 +12,7 @@ describe('formatTickValue', () => {
     expect(formatTickValue(-15e12, 2, 'international $')).toBe('−Int$15T');
     expect(formatTickValue(5, 2, 'annual %')).toBe('+5%');
     expect(formatTickValue(0, 2, 'annual %')).toBe('0%');
-    expect(formatTickValue(1e30, 0, 'current US$')).toBe('$1e+30');
+    expect(formatTickValue(1e30, 0, 'current US$')).toBe('$1×10³⁰');
     expect(formatTickValue(Infinity, 0, 'current US$')).toBe('');
   });
 });

@@ -1,8 +1,6 @@
 import { AnalyticalTable } from '../components/AnalyticalTable.jsx';
 /**
- * Data coverage: per-metric valid/missing counts, YoY pair counts, and the
- * backend's evidence-only changing-totals explanation (CASE A/B/C/D).
- * Explanations are displayed verbatim — never invented in the frontend.
+ * Data coverage: per-metric valid/missing counts and YoY pair counts.
  */
 
 import { api } from '../api/client.js';
@@ -11,20 +9,16 @@ import { useApi } from '../hooks/useApi.js';
 import { formatDecimal } from '../utils/format.js';
 import { Section, StatusBlock } from '../components/ui.jsx';
 
-export default function Coverage({ year, metricKey, fromYear, toYear, subject = 'gdp_per_capita', country, focusName = country ?? 'Selected economy' }) {
-  // The backend requires fromYear AND toYear together for an explanation;
-  // omit both when no comparison year is selected.
-  const compare = fromYear != null && toYear != null ? { fromYear, toYear } : {};
-  const depsKey = `coverage:${year ?? ''}:${metricKey}:${fromYear ?? ''}:${toYear ?? ''}:${subject}:${country}`;
+export default function Coverage({ year, metricKey, subject = 'gdp_per_capita', country, focusName = country ?? 'Selected economy' }) {
+  const depsKey = `coverage:${year ?? ''}:${metricKey}:${subject}:${country}`;
   const { data, loading, error, retry } = useApi(
-    (signal) => api.coverage({ year, ...compare, indicator: metricKey, country, subject }, { signal }),
+    (signal) => api.coverage({ year, indicator: metricKey, country, subject }, { signal }),
     depsKey,
     { enabled: year != null },
   );
 
   const metrics = data?.metrics ?? [];
   const yoyMetrics = data?.yoy?.metrics ?? [];
-  const explanation = data?.explanation ?? null;
   const empty = !loading && !error && data && metrics.length === 0;
 
   return (
@@ -105,26 +99,6 @@ export default function Coverage({ year, metricKey, fromYear, toYear, subject = 
             </table>
           </AnalyticalTable>
 
-          {explanation ? (
-            <div className="explanation" aria-live="polite">
-              <h3 className="subhead">
-                Why does the total change? {fromYear} → {toYear} · {metricLabel(metricKey)}
-              </h3>
-              <p>
-                <strong>Case {explanation.case}:</strong> {explanation.caseMeaning}
-              </p>
-              <p>{explanation.statement}</p>
-              {explanation.warnings?.length > 0 ? (
-                <ul className="warnings">
-                  {explanation.warnings.map((w, i) => (
-                    <li key={i}>{w}</li>
-                  ))}
-                </ul>
-              ) : null}
-            </div>
-          ) : (
-            <p className="footnote">Tip: set a “compare from” year in the filter bar to explain a denominator change.</p>
-          )}
           <p className="footnote">
             Known metrics: {metrics.map((m) => metricLabel(m.metric.key)).join(' · ')}. Coverage can differ between
             metrics and years.

@@ -62,7 +62,7 @@ import { getDb } from '../db/index.js';
 import { observationDelta } from './observationDelta.js';
 import { batchGet, isTransportError } from '../db/driver.js';
 import fs from 'node:fs';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -129,6 +129,7 @@ import {
   getObservationsForCompare,
   listCountries,
   refreshLockStatus,
+  renewRefreshLock,
   releaseRefreshLock,
   setRefreshLockRunId,
   startFetchRun,
@@ -158,6 +159,9 @@ import {
 
 /** Process-level refresh lock. Prevents overlapping ingests in one process. */
 let refreshInProgress = false;
+// A shared-source refresh owns the process until every attempted target has
+// finished, including the gap between two independent publish transactions.
+let coordinatedRefreshInProgress = false;
 /** Last progress snapshot, exposed through /api/data-status. */
 let lastProgress = null;
 
@@ -253,7 +257,7 @@ export function noteRefreshSuccess() {
  *
  * @returns the retry state after scheduling (or the existing pending state).
  */
-export function scheduleRefreshRetry(db, { trigger = 'ttl', onWarn = null } = {}) {
+export function scheduleRefreshRetry(db, { trigger = 'ttl', onWarn = null, sync = null } = {}) {
   // Test kill-switch (teardown only): never set in production.
   if (process.env.WB_REFRESH_RETRY_DISABLED === '1') return getRefreshRetryState();
   if (refreshRetryTimer !== null) return getRefreshRetryState();
@@ -265,7 +269,7 @@ export function scheduleRefreshRetry(db, { trigger = 'ttl', onWarn = null } = {}
     refreshRetryTimer = null;
     scheduledRetryDelayMs = null;
     scheduledRetryHandle = null;
-    maybeAutoRefresh(db, { onWarn, ignoreCooldown: true }).then(
+    maybeAutoRefresh(db, { onWarn, ignoreCooldown: true, sync }).then(
       () => {},
       (error) => {
         onWarn?.({ message: `Scheduled refresh retry failed to launch: ${error.message}` });
@@ -277,7 +281,7 @@ export function scheduleRefreshRetry(db, { trigger = 'ttl', onWarn = null } = {}
 }
 
 export function isRefreshInProgress() {
-  return refreshInProgress;
+  return refreshInProgress || coordinatedRefreshInProgress;
 }
 
 export function getIngestProgress() {
@@ -308,6 +312,8 @@ export function deriveFetchRange(startYear, endYear) {
 export async function fetchCountryMetadataPayload(options = {}) {
   const result = await fetchCountryMetadata({
     onProgress: options.onProgress,
+    onAttempt: options.onAttempt,
+    onRetry: options.onRetry,
   });
 
   const ids = new Set();
@@ -367,7 +373,7 @@ export async function fetchIndicatorPayload(
 
   // A failed lookup cannot certify an indicator label or source. Keep
   // the previously published generation and retry through the usual policy.
-  const indicatorMeta = await fetchIndicatorMetadata(metric.indicatorCode);
+  const indicatorMeta = await fetchIndicatorMetadata(metric.indicatorCode, { onAttempt: options.onAttempt, onRetry: options.onRetry });
   if (!indicatorMeta) {
     throw new WorldBankPayloadError(`World Bank indicator metadata is missing for ${metric.indicatorCode}.`);
   }
@@ -376,7 +382,7 @@ export async function fetchIndicatorPayload(
     metric.indicatorCode,
     fetchedStartYear,
     fetchedEndYear,
-    { onProgress: options.onProgress },
+    { onProgress: options.onProgress, onAttempt: options.onAttempt, onRetry: options.onRetry },
   );
 
   const stagedRows = [];
@@ -565,6 +571,28 @@ export async function getRefreshLockState(db) {
 export async function recoverRefreshLock(db, reason = 'boot recovery') {
   const handle = db ?? getDb();
   return await forceReleaseRefreshLock(handle, reason);
+}
+
+export const REFRESH_LOCK_LEASE_MS = 30 * 60 * 1000;
+const REFRESH_LOCK_HEARTBEAT_MS = 60 * 1000;
+
+/** A fresh remote lock may belong to another live process. Recover only a
+ * proved dead local owner or an expired lease, then recheck it atomically. */
+export async function recoverAbandonedRefreshLock(db, { local = false, now = Date.now(), reason = 'abandoned refresh recovery' } = {}) {
+  const previous = await refreshLockStatus(db);
+  if (!previous?.locked) return { previous, skipped: true };
+  let dead = false;
+  if (local) {
+    const match = /:pid-(\d+)(?::|$)/.exec(previous.holder ?? '');
+    if (match && Number(match[1]) === process.pid && !isRefreshInProgress()) dead = true;
+    else if (match) {
+      try { process.kill(Number(match[1]), 0); }
+      catch (error) { dead = error.code === 'ESRCH'; }
+    }
+  }
+  const updated = Date.parse(previous.updatedAt);
+  if (!dead && !(Number.isFinite(updated) && now - updated >= REFRESH_LOCK_LEASE_MS)) return { previous, skipped: true };
+  return forceReleaseRefreshLock(db, reason, previous);
 }
 
 /**
@@ -775,6 +803,67 @@ async function cleanupStagingDir(dir) {
   }
 }
 
+/** One independently validated acquisition, replayed to each store. Only the
+ * current indicator is held in memory; replay files retain the raw strings,
+ * identity and vintage, with the existing digest check. */
+function createSharedSource(metricKeys) {
+  let country = null;
+  let countryError = null;
+  let directory = null;
+  let replayable = true;
+  let requests = 0;
+  const entries = new Map();
+  return {
+    recordAttempt() { requests += 1; },
+    get requests() { return requests; },
+    async countries(load) {
+      if (country) return { ...country, requests: 0 };
+      if (countryError) throw countryError;
+      try { country = await load(); }
+      catch (error) { countryError = error; throw error; }
+      return { ...country };
+    },
+    async indicator(key, load) {
+      const previous = entries.get(key);
+      if (previous?.error) throw previous.error;
+      if (previous?.staged) return { ...previous.payload, requests: 0, pagesFetched: 0,
+        stagedRows: await readSpilledRows(previous.staged) };
+      let result;
+      try { result = await load(); }
+      catch (error) { entries.set(key, { error }); throw error; }
+      try {
+        directory ??= await createStagingDir('shared');
+        const { stagedRows, ...payload } = result;
+        entries.set(key, { payload, staged: await spillStagedRows(directory, key, stagedRows) });
+      } catch {
+        // Losing the optional replay must not invalidate a safe active publish.
+        replayable = false;
+      }
+      return result;
+    },
+    get complete() { return replayable && country !== null && metricKeys.every(key => entries.get(key)?.staged); },
+    async close() { await cleanupStagingDir(directory); entries.clear(); country = null; },
+  };
+}
+
+/** Per-server coordination state; no production handles are opened by tests
+ * or by ordinary analytical reads. */
+export function createRefreshSynchronization({ identify, open, configured = ['sqlite', 'turso'] }) {
+  return { identify, open, configured: new Set(configured), targets: {}, pending: null, nextCheckAt: 0, checking: false, revision: 0 };
+}
+
+export function getSynchronizationStatus(sync) {
+  if (!sync) return null;
+  return { enabled: sync.configured.size > 1, targets: [...new Set([...sync.configured, ...Object.keys(sync.targets)])].map(id => ({ id, ...sync.targets[id] })),
+    retryAt: sync.pending ? new Date(sync.pending.dueAt).toISOString() : null };
+}
+
+export async function closeRefreshSynchronization(sync) {
+  if (!sync) return;
+  await sync.pending?.source?.close();
+  sync.pending = null;
+}
+
 /**
  * Phase 8B: append one per-indicator execution record to the in-memory
  * progress ledger (no database writes, bounded to one entry per requested
@@ -840,6 +929,7 @@ export function buildFinalProgressSummary({ stage, status, trigger } = {}) {
     trigger: trigger ?? lastProgress?.trigger ?? null,
     startedAt: lastProgress?.startedAt ?? null,
     completedAt: new Date().toISOString(),
+    ...(lastProgress?.timing ? { timing: lastProgress.timing } : {}),
     metricKeys,
     labels,
     steps,
@@ -853,12 +943,7 @@ export function buildFinalProgressSummary({ stage, status, trigger } = {}) {
   };
 }
 
-export async function refreshData(options = {}) {
-  if (isRefreshInProgress()) {
-    const error = new Error('A World Bank data refresh is already in progress.');
-    error.code = 'REFRESH_IN_PROGRESS';
-    throw error;
-  }
+function validateRefreshRequest(options) {
   const requestedStartYear = options.startYear ?? config.ingestStartYear;
   const requestedEndYear = options.endYear ?? config.ingestEndYear;
   const { fetchedStartYear, fetchedEndYear } = deriveFetchRange(requestedStartYear, requestedEndYear);
@@ -871,10 +956,181 @@ export async function refreshData(options = {}) {
     throw new WorldBankPayloadError('Refresh requires at least one registered indicator.');
   }
   const metricKeys = [...new Set(requestedMetrics)];
+  for (const key of metricKeys) {
+    if (!isProductionMetric(key)) {
+      const error = new Error(`Refresh supports production metrics only: "${key}" is not production-enabled.`);
+      error.code = 'INVALID_INDICATOR';
+      error.httpStatus = 400;
+      throw error;
+    }
+  }
+  return { requestedStartYear, requestedEndYear, fetchedStartYear, fetchedEndYear, metricKeys };
+}
+
+export async function refreshData(options = {}) {
+  if (isRefreshInProgress()) {
+    const error = new Error('A World Bank data refresh is already in progress.');
+    error.code = 'REFRESH_IN_PROGRESS';
+    throw error;
+  }
+  coordinatedRefreshInProgress = true;
+  try {
+    if (options.sync?.configured.size > 1) return await refreshSynchronized(options);
+    const summary = await refreshDatabase(options);
+    if (summary.status === 'success') noteRefreshSuccess();
+    return summary;
+  } finally { coordinatedRefreshInProgress = false; }
+}
+
+async function refreshSynchronized(options) {
+  const sync = options.sync;
+  sync.revision += 1;
+  const activeDb = options.db ?? getDb();
+  const activeId = sync.identify(activeDb);
+  const retry = options.retryPending ? sync.pending : null;
+  const validated = validateRefreshRequest(retry?.request ?? options);
+  const request = { startYear: validated.requestedStartYear, endYear: validated.requestedEndYear, indicators: validated.metricKeys };
+  const requestedTargets = retry?.ids ?? options.onlyTargets ?? [activeId, ...[...sync.configured].filter(id => id !== activeId)];
+  const startedAt = retry?.startedAt ?? Date.now();
+  const source = retry?.source && Date.now() - startedAt < config.cacheTtlHours * 3_600_000
+    ? retry.source : createSharedSource(request.indicators);
+  // A peer-only retry can use an existing source snapshot without touching
+  // the serving database. When the peer needs a new source check, share its
+  // newly validated candidate with the serving database too so revisions
+  // discovered by the peer cannot wait for a second TTL interval.
+  const refreshServingAfterPeer = source !== retry?.source && !requestedTargets.includes(activeId);
+  const targets = refreshServingAfterPeer ? [...requestedTargets, activeId] : requestedTargets;
+  if (sync.pending?.source && sync.pending.source !== source) await sync.pending.source.close();
+  sync.pending = null;
+  const failed = [];
+  const requestsAtStart = source.requests;
+  let activeSummary = null;
+  let activeError = null;
+  let activeProgress = lastProgress;
+  let reusable = true;
+  const opened = new Map();
+  const openErrors = new Map();
+  const reservations = new Map();
+  const releaseReservation = async id => {
+    const reserved = reservations.get(id);
+    if (!reserved) return;
+    clearInterval(reserved.heartbeat);
+    reservations.delete(id);
+    try { await releaseRefreshLock(reserved.db, reserved.holder); } catch {}
+  };
+  try {
+    // When both stores are reachable, reserve their existing leases in the
+    // same provider order before the first WDI request. Opposite serving
+    // modes therefore cannot each fetch while holding only their own lock.
+    // An unreachable store does not prevent the other from refreshing.
+    if (targets.length > 1) {
+      for (const id of targets.filter(id => id !== activeId)) {
+        try { opened.set(id, options.preparedTarget?.id === id ? options.preparedTarget : await sync.open(id)); }
+        catch (error) { openErrors.set(id, error); }
+      }
+      if (!openErrors.size) {
+        try {
+          for (const id of [...targets].sort()) {
+            const db = id === activeId ? activeDb : opened.get(id).db;
+            const holder = `sync:pid-${process.pid}:${randomUUID()}`;
+            if (!await acquireRefreshLock(db, { holder })) {
+              const error = new Error('A configured database is already refreshing.');
+              error.code = 'REFRESH_IN_PROGRESS';
+              throw error;
+            }
+            const heartbeat = setInterval(() => renewRefreshLock(db, holder).catch(() => {}), REFRESH_LOCK_HEARTBEAT_MS);
+            heartbeat.unref?.();
+            reservations.set(id, { db, holder, heartbeat });
+          }
+        } catch (error) {
+          for (const id of [...reservations.keys()]) await releaseReservation(id);
+          if (error.code === 'REFRESH_IN_PROGRESS') {
+            if (retry) sync.pending = { ...retry, source: source.complete ? source : null,
+              dueAt: Date.now() + getRefreshRetryDelayMs(retry.attempts) };
+            if (!sync.pending?.source) await source.close();
+            throw error;
+          }
+          // A transport failure acquiring a peer lease is an availability
+          // failure. The normal per-target attempts can still publish safely.
+        }
+      }
+    }
+    for (const id of targets) {
+      let remote = null;
+      const isActive = id === activeId;
+      const previous = sync.targets[id] ?? {};
+      const requestsBeforeTarget = source.requests;
+      if (isActive && refreshServingAfterPeer && !source.complete) continue;
+      sync.targets[id] = { ...previous, state: 'refreshing', attemptedAt: new Date().toISOString() };
+      try {
+        if (openErrors.has(id)) throw openErrors.get(id);
+        remote = isActive ? null : (opened.get(id) ?? (options.preparedTarget?.id === id ? options.preparedTarget : await sync.open(id)));
+        const handle = isActive ? activeDb : remote?.db;
+        if (!handle) throw new Error('Configured synchronization target is unavailable.');
+        if (retry && !retry.source && requestedTargets.includes(id)) {
+          const cache = await getCacheStatus(handle);
+          if (cache.fresh && new Date(cache.lastSuccessAt).getTime() >= startedAt) {
+            sync.targets[id] = { ...previous, state: 'current', lastSuccessAt: cache.lastSuccessAt, observations: cache.observations };
+            continue;
+          }
+        }
+        const summary = await refreshDatabase({ ...options, ...request, db: handle,
+          sourceReplay: source, heldLock: reservations.get(id), databaseTarget: id, trigger: isActive ? options.trigger : 'sync' });
+        if (isActive) { activeSummary = summary; activeProgress = lastProgress; }
+        if (summary.status !== 'success') {
+          failed.push(id);
+          reusable = false;
+          sync.targets[id] = { ...previous, state: 'partial', reason: 'SOURCE_INCOMPLETE' };
+          continue;
+        }
+        if (isActive) noteRefreshSuccess();
+        // Read this target's committed timestamp; never infer it from an
+        // attempted fetch or from the other database's successful publication.
+        let committed = null;
+        try { committed = await getCacheStatus(handle); } catch { /* commit succeeded, status read unavailable */ }
+        sync.targets[id] = { state: 'current', lastSuccessAt: committed?.lastSuccessAt ?? null,
+          observations: committed?.observations ?? null, vintage: summary.wbLastUpdated, rowsUpserted: summary.rowsUpserted,
+          rowsSkippedUnchanged: summary.rowsSkippedUnchanged, sourceRequests: source.requests - requestsBeforeTarget };
+      } catch (error) {
+        failed.push(id);
+        if (error instanceof WorldBankPayloadError || error.code === 'PUBLICATION_OUTCOME_UNKNOWN') reusable = false;
+        sync.targets[id] = { ...previous, state: error.code === 'REFRESH_IN_PROGRESS' ? 'busy' : 'failed',
+          reason: error.code === 'PUBLICATION_OUTCOME_UNKNOWN' ? 'COMMIT_UNVERIFIED'
+            : error.code === 'SQLITE_PERSISTENCE_UNVERIFIED' ? error.code : 'TARGET_REFRESH_FAILED' };
+        if (isActive) { activeError = error; activeProgress = lastProgress; }
+        else options.onWarn?.({ message: `Synchronization to ${id} will be retried.` });
+      } finally {
+        await releaseReservation(id);
+        opened.delete(id);
+        if (remote) { try { await remote.close?.(); } catch { /* target outcome is already recorded */ } }
+      }
+    }
+    if (failed.length) {
+      const attempts = (retry?.attempts ?? 0) + 1;
+      const keep = reusable && source.complete;
+      sync.pending = { ids: failed, request, source: keep ? source : null, startedAt,
+        attempts, dueAt: Date.now() + getRefreshRetryDelayMs(attempts - 1) };
+      if (!keep) await source.close();
+    } else await source.close();
+    sync.nextCheckAt = 0;
+    if (activeError) throw activeError;
+    return { ...(activeSummary ?? { status: failed.length ? 'partial' : 'success', synchronizationOnly: true }),
+      synchronization: { ...getSynchronizationStatus(sync), sourceRequests: source.requests - requestsAtStart } };
+  } finally {
+    for (const id of [...reservations.keys()]) await releaseReservation(id);
+    for (const remote of opened.values()) { try { await remote.close?.(); } catch {} }
+    // The serving database's status must not show the peer's run ID or
+    // progress ledger. Peer state is reported in the synchronization block.
+    lastProgress = activeProgress;
+  }
+}
+
+async function refreshDatabase(options = {}) {
+  const { requestedStartYear, requestedEndYear, fetchedStartYear, fetchedEndYear, metricKeys } = validateRefreshRequest(options);
   // Phase 8D: bounded inline retries for transient TRANSPORT failures only
   // (e.g. Turso/Hrana HTTP-layer blips mid-refresh). Each attempt is a full,
   // independent refresh: the previous attempt always failed definitively and
-  // released everything in `finally` (O7 rolled back, locks cleared), so a
+  // cleaned its attempt in `finally` (O7 rolled back), so a
   // retry starts from a clean slate — never from the middle of a broken
   // transaction. Validation, auth, World Bank semantic and integrity errors
   // never retry (see isTransportError). The existing retry ladder still
@@ -896,6 +1152,7 @@ export async function refreshData(options = {}) {
     stage: 'starting',
     startedAt: new Date().toISOString(),
     trigger: options.trigger ?? 'manual',
+    databaseTarget: options.databaseTarget,
     requestedStartYear, requestedEndYear, fetchedStartYear, fetchedEndYear,
     // Phase 8B: per-indicator execution ledger for the progress UI.
     // In-memory only (never a database write): each entry records what the
@@ -917,7 +1174,8 @@ export async function refreshData(options = {}) {
   };
 
   const db = options.db ?? getDb();
-  const holder = `${options.trigger ?? 'manual'}:pid-${process.pid}`;
+  const reservation = options.heldLock;
+  const holder = reservation?.holder ?? `${options.trigger ?? 'manual'}:pid-${process.pid}:${randomUUID()}`;
 
   // Cross-process authority: exactly one acquirer wins the atomic UPDATE.
   // Phase 8E: lock acquisition lives INSIDE the attempt try below so a
@@ -928,7 +1186,18 @@ export async function refreshData(options = {}) {
   // never retries. The finally releases only when dbLockHeld is true, so a
   // contention rejection can never release another holder's lock.
   let dbLockHeld = false;
+  let heartbeat = null;
   const trigger = options.trigger ?? 'manual';
+  const attemptStarted = performance.now();
+  let sourceRequests = 0;
+  let publicationStarted = null;
+  const onSourceRetry = ({ attempt, maxRetries, waitMs, error }) => {
+    lastProgress = { ...lastProgress, sourceRetry: { attempt, maxRetries, waitMs,
+      reason: error?.timeout ? 'source_timeout' : 'source_temporarily_unavailable' } };
+  };
+  const timing = () => ({ sourceRequests, preparationMs: Math.round((publicationStarted ?? performance.now()) - attemptStarted),
+    publicationMs: publicationStarted === null ? 0 : Math.round(performance.now() - publicationStarted),
+    elapsedMs: Math.round(performance.now() - attemptStarted) });
 
   const totals = {
     countriesRows: 0,
@@ -975,7 +1244,7 @@ export async function refreshData(options = {}) {
     // (Attempt flag and initial 'starting' progress were published
     // synchronously on entry, above.)
     try {
-      dbLockHeld = await acquireRefreshLock(db, { holder });
+      dbLockHeld = reservation ? await renewRefreshLock(db, holder) : await acquireRefreshLock(db, { holder });
     } catch (lockError) {
       if (isTransportError(lockError)) throw lockError;
       dbLockHeld = false;
@@ -992,20 +1261,9 @@ export async function refreshData(options = {}) {
       contention.lockedBy = lockedBy;
       throw contention;
     }
-
-    // Lifecycle enforcement (inside the try so the finally below always
-    // releases the refresh lock): only production-enabled metrics may be
-    // ingested. Disabled future definitions fail closed here instead of
-    // crashing on a missing METRICS entry or silently widening the refresh.
-    for (const key of metricKeys) {
-      if (!isProductionMetric(key)) {
-        const error = new Error(
-          `Refresh supports production metrics only: "${key}" is not production-enabled.`,
-        );
-        error.code = 'INVALID_INDICATOR';
-        error.httpStatus = 400;
-        throw error;
-      }
+    if (!reservation) {
+      heartbeat = setInterval(() => { renewRefreshLock(db, holder).catch(() => {}); }, REFRESH_LOCK_HEARTBEAT_MS);
+      heartbeat.unref?.();
     }
 
     runId = await startFetchRun(db, {
@@ -1020,12 +1278,17 @@ export async function refreshData(options = {}) {
     // Associate the held SQLite lock with the real run id (P7). A failure
     // here flows through the generic catch below: the run is marked failed
     // and the lock is released; nothing staged has been published.
-    await setRefreshLockRunId(db, runId);
+    if (!await setRefreshLockRunId(db, runId, holder)) {
+      const error = new Error('The refresh lock was lost before acquisition.'); error.code = 'REFRESH_IN_PROGRESS'; throw error;
+    }
 
     lastProgress = { ...lastProgress, stage: 'country-metadata', runId };
-    const meta = await fetchCountryMetadataPayload({
+    const fetchMetadata = () => fetchCountryMetadataPayload({
       onProgress: (p) => options.onProgress?.({ stage: 'country-metadata', ...p }),
+      onAttempt: () => { sourceRequests += 1; options.sourceReplay?.recordAttempt(); },
+      onRetry: onSourceRetry,
     });
+    const meta = options.sourceReplay ? await options.sourceReplay.countries(fetchMetadata) : await fetchMetadata();
     countriesRows = meta.countries.length;
     wbLastUpdated = meta.lastUpdated;
 
@@ -1109,7 +1372,7 @@ export async function refreshData(options = {}) {
     const provenancePlans = [];
     const indicatorMetadataPlans = [];
     for (const metricKey of metricKeys) {
-        lastProgress = { ...lastProgress, stage: `indicator:${metricKey}` };
+        lastProgress = { ...lastProgress, stage: `indicator:${metricKey}`, sourceRetry: null };
 
         // A single indicator failing must not discard the others; the
         // failure is recorded and publication is refused unless EVERY
@@ -1117,7 +1380,7 @@ export async function refreshData(options = {}) {
         // the attempt without publishing anything).
         let result = null;
         try {
-          result = await fetchIndicatorPayload(
+          const load = () => fetchIndicatorPayload(
             metricKey,
             fetchedStartYear,
             fetchedEndYear,
@@ -1125,8 +1388,11 @@ export async function refreshData(options = {}) {
             {
               onProgress: (p) => options.onProgress?.({ stage: `indicator:${metricKey}`, ...p }),
               onWarn: (w) => options.onWarn?.(w),
+              onAttempt: () => { sourceRequests += 1; options.sourceReplay?.recordAttempt(); },
+              onRetry: onSourceRetry,
             },
           );
+          result = options.sourceReplay ? await options.sourceReplay.indicator(metricKey, load) : await load();
         } catch (indicatorError) {
           perIndicator.push({
             metricKey,
@@ -1285,7 +1551,9 @@ export async function refreshData(options = {}) {
         const failureSummary =
           `Partial refresh: ${succeededCount} of ${perIndicator.length} indicators staged; ` +
           `failures: ${failedMetrics.map((r) => `${r.metricKey}: ${r.error}`).join(' | ')}`;
-        lastProgress = { ...lastProgress, stage: 'partial' };
+        const plannedRowsUpserted = totals.rowsUpserted;
+        totals.rowsUpserted = 0;
+        lastProgress = { ...lastProgress, stage: 'partial', timing: { ...timing(), plannedRowsUpserted } };
         await upsertIngestYearStats(db, runId, yearStats);
         await finishFetchRun(db, runId, {
           status: 'partial',
@@ -1311,7 +1579,8 @@ export async function refreshData(options = {}) {
           yearStats,
           errorMessage: failureSummary,
           ...totals,
-          perIndicator,
+          sourceRequests, timing: lastProgress.timing,
+          perIndicator: perIndicator.map(item => item.error ? item : { ...item, plannedRowsUpserted: item.rowsUpserted, rowsUpserted: 0 }),
         };
         lastProgress = { ...lastProgress, stage: 'complete', summary: partialSummary };
         return partialSummary;
@@ -1322,7 +1591,11 @@ export async function refreshData(options = {}) {
       // statements: it opens, writes, and commits back-to-back, so Turso's
       // server-side transaction/statement state stays valid. Spilled rows
       // stream back one indicator at a time (bounded memory, O2 intact).
-      lastProgress = { ...lastProgress, stage: 'publishing' };
+      lastProgress = { ...lastProgress, stage: 'publishing', sourceRetry: null };
+      if (!await renewRefreshLock(db, holder)) {
+        const error = new Error('The refresh lock was lost before publication.'); error.code = 'REFRESH_IN_PROGRESS'; throw error;
+      }
+      publicationStarted = performance.now();
       await transaction(db, async (tx) => {
         if (metadataChanged) {
           await upsertCountriesInner(tx, meta.countries);
@@ -1405,6 +1678,7 @@ export async function refreshData(options = {}) {
             });
           }
         }
+        lastProgress = { ...lastProgress, timing: timing() };
         await finishFetchRun(tx, runId, {
           status: 'success',
           wbLastUpdated,
@@ -1435,6 +1709,7 @@ export async function refreshData(options = {}) {
       universeSnapshot,
       yearStats,
       ...totals,
+      sourceRequests, timing: timing(),
       perIndicator,
     };
     lastProgress = { ...lastProgress, stage: 'complete', summary };
@@ -1442,10 +1717,9 @@ export async function refreshData(options = {}) {
     // consecutive-failure chain resets and no retry is needed — including an
     // all-unchanged success (zero writes still renews lastSuccessAt via the
     // success run recorded above, so the 24h TTL restarts here).
-    noteRefreshSuccess();
     return summary;
   } catch (error) {
-    lastProgress = { ...lastProgress, stage: 'failed', error: error.message };
+    lastProgress = { ...lastProgress, stage: 'failed', error: error.message, timing: { ...timing(), plannedRowsUpserted: totals.rowsUpserted } };
 
     // A known failure never replaces the committed data. If commit could
     // not be verified, keep the ledger intact and report that uncertainty.
@@ -1467,6 +1741,7 @@ export async function refreshData(options = {}) {
           universeSnapshot,
           errorMessage: error.message,
           ...totals,
+          rowsUpserted: 0,
           // Phase 8E: persisted terminal summary rides the existing UPDATE.
           progressSummary: buildFinalProgressSummary({ stage: 'failed', status: 'failed', trigger }),
         });
@@ -1484,8 +1759,9 @@ export async function refreshData(options = {}) {
     }
 
     // Phase 8D inline retry: transport-class failures get bounded fresh
-    // attempts (the failed attempt is fully recorded above and its locks
-    // release in `finally` before the sleep). Anything else rethrows.
+    // attempts. The failed attempt is recorded above. A coordinator-held
+    // lease stays reserved through the retry; standalone attempts release
+    // their lease before the sleep. Anything else rethrows.
     if (!outcomeUnknown && isTransportError(error) && attempt < transportDelays.length) {
       const delay = transportDelays[attempt];
       options.onWarn?.({
@@ -1499,15 +1775,14 @@ export async function refreshData(options = {}) {
       throw error;
     }
   } finally {
-    // ALWAYS released - including when startFetchRun() or the run bookkeeping
-    // throws, and including when the caller aborts. Both the in-memory flag
-    // and the SQLite mutex are cleared; release failures are swallowed so a
-    // lock-release problem can never mask the original ingest error.
-    // releaseRefreshLock also clears the run_id association (P7).
+    // Clear the attempt flag and its own lease on every path. A supplied
+    // coordinator lease is released by the coordinator after all attempts.
+    // Release failures never mask the original ingest error.
     refreshInProgress = false;
-    if (dbLockHeld) {
+    if (heartbeat) clearInterval(heartbeat);
+    if (dbLockHeld && !reservation) {
       try {
-        await releaseRefreshLock(db);
+        await releaseRefreshLock(db, holder);
       } catch {
         // Best effort; the stale row is recoverable via recoverRefreshLock().
       }
@@ -1526,7 +1801,7 @@ export async function refreshData(options = {}) {
   }
   // Reached only when retrying (success and partial returned above, other
   // failures rethrew). The next iteration re-initializes progress state,
-  // re-acquires locks and starts a completely fresh attempt.
+  // confirms lock ownership and starts a completely fresh attempt.
   await sleepMs(pendingRetryDelay);
   }
 }
@@ -1544,6 +1819,52 @@ export async function ensureDataPresent(db, options = {}) {
   // embedded use) never ingest into the shared singleton by accident.
   const summary = await refreshData({ db: handle, ...options, trigger: options.trigger ?? 'boot' });
   return { ingested: true, observations: summary.rowsUpserted, summary };
+}
+
+async function maybeRefreshOtherTarget(db, options, ttlHours) {
+  const sync = options.sync;
+  if (!sync || sync.configured.size < 2 || !options.checkReplica) return { triggered: false, reason: 'fresh' };
+  if (isRefreshInProgress() || sync.checking) return { triggered: false, reason: 'already-running' };
+  if (sync.pending) {
+    if (Date.now() < sync.pending.dueAt) return { triggered: false, reason: 'sync-retry-scheduled' };
+    refreshData({ db, sync, retryPending: true, trigger: 'ttl', onWarn: options.onWarn }).catch(() => {});
+    return { triggered: true, reason: 'sync-retry' };
+  }
+  if (Date.now() < sync.nextCheckAt) return { triggered: false, reason: 'fresh' };
+  const other = [...sync.configured].find(id => id !== sync.identify(db));
+  if (!other) return { triggered: false, reason: 'fresh' };
+  sync.checking = true;
+  const revision = sync.revision;
+  let peer = null;
+  let transferred = false;
+  try {
+    peer = await sync.open(other);
+    const status = await getCacheStatus(peer.db, { ttlHours });
+    if (revision !== sync.revision || isRefreshInProgress()) return { triggered: false, reason: 'already-running' };
+    sync.targets[other] = { ...sync.targets[other], state: status.refreshDue ? 'due' : 'current',
+      lastSuccessAt: status.lastSuccessAt, observations: status.observations };
+    if (!status.refreshDue) {
+      sync.nextCheckAt = Date.now() + Math.max(60000, (ttlHours - status.ageHours) * 3_600_000);
+      return { triggered: false, reason: 'fresh' };
+    }
+    if (status.empty && !(options.autoEmpty ?? config.autoIngestOnEmpty)) return { triggered: false, reason: 'empty-auto-ingest-disabled' };
+    if (!status.empty && !(options.autoStale ?? config.autoRefreshOnStale)) return { triggered: false, reason: 'stale-auto-refresh-disabled' };
+    if (isRefreshInProgress()) return { triggered: false, reason: 'already-running' };
+    transferred = true;
+    refreshData({ db, sync, onlyTargets: [other], preparedTarget: { ...peer, id: other }, trigger: 'ttl', onWarn: options.onWarn }).catch(() => {});
+    return { triggered: true, reason: 'replica-stale' };
+  } catch (error) {
+    if (revision !== sync.revision || isRefreshInProgress()) return { triggered: false, reason: 'already-running' };
+    sync.targets[other] = { ...sync.targets[other], state: 'failed', reason: error.code === 'SQLITE_PERSISTENCE_UNVERIFIED' ? error.code : 'TARGET_UNAVAILABLE' };
+    options.onWarn?.({ message: `Synchronization to ${other} could not be started (${sync.targets[other].reason}); it will be retried.` });
+    sync.pending = { ids: [other], request: { startYear: config.ingestStartYear, endYear: config.ingestEndYear,
+      indicators: PRODUCTION_METRIC_KEYS }, source: null, startedAt: Date.now(), attempts: 1,
+      dueAt: Date.now() + getRefreshRetryDelayMs(0) };
+    return { triggered: false, reason: 'replica-unavailable' };
+  } finally {
+    sync.checking = false;
+    if (peer && !transferred) { try { await peer.close?.(); } catch {} }
+  }
 }
 
 /**
@@ -1575,6 +1896,7 @@ export async function ensureDataPresent(db, options = {}) {
  */
 export async function maybeAutoRefresh(db, options = {}) {
   const handle = db ?? getDb();
+  if (options.sync?.activeHandle?.() && options.sync.activeHandle() !== handle) return { triggered: false, reason: 'target-transitioned' };
   const ttlHours = options.ttlHours ?? config.cacheTtlHours;
   const autoStale = options.autoStale ?? config.autoRefreshOnStale;
   const autoEmpty = options.autoEmpty ?? config.autoIngestOnEmpty;
@@ -1591,12 +1913,14 @@ export async function maybeAutoRefresh(db, options = {}) {
 
   // A serving-handle transition retires the old target's pending retry.
   if (refreshRetryTimer !== null && scheduledRetryHandle !== handle) cancelScheduledRefreshRetry();
-  if (!status.refreshDue) return { triggered: false, reason: 'fresh' };
+  if (!status.refreshDue) return maybeRefreshOtherTarget(handle, options, ttlHours);
   if (status.empty && !autoEmpty) return { triggered: false, reason: 'empty-auto-ingest-disabled' };
   if (!status.empty && !autoStale) return { triggered: false, reason: 'stale-auto-refresh-disabled' };
   if (isRefreshInProgress()) return { triggered: false, reason: 'already-running' };
   try {
-    if ((await refreshLockStatus(handle))?.locked) return { triggered: false, reason: 'already-running' };
+    if ((await refreshLockStatus(handle))?.locked) {
+      if (!options.recoverExpired || (await recoverAbandonedRefreshLock(handle, { local: options.localTarget })).skipped) return { triggered: false, reason: 'already-running' };
+    }
   } catch (error) {
     if (isTransportError(error)) { try { await options.onTransportFailure?.(error); } catch { /* Existing failover proof remains authoritative. */ } }
     return { triggered: false, reason: 'status-unavailable' };
@@ -1612,19 +1936,21 @@ export async function maybeAutoRefresh(db, options = {}) {
     const startedAt = new Date(lastRun.started_at).getTime();
     if (Number.isFinite(startedAt) && Date.now() - startedAt < AUTO_REFRESH_FAIL_COOLDOWN_MS) {
       // A restarted process has lost its timer; restore the existing retry path.
-      if (refreshRetryTimer === null) scheduleRefreshRetry(handle, { trigger: status.empty ? 'boot' : 'ttl', onWarn: options.onWarn });
+      if (refreshRetryTimer === null) scheduleRefreshRetry(handle, { trigger: status.empty ? 'boot' : 'ttl', onWarn: options.onWarn, sync: options.sync });
       return { triggered: false, reason: 'cooldown-after-failure' };
     }
   }
 
   if (!options.ignoreCooldown && refreshRetryTimer !== null) return {triggered:false,reason:'retry-scheduled'};
   const trigger = status.empty ? 'boot' : 'ttl';
-  refreshData({ db: handle, trigger, onWarn: options.onWarn }).then(
+  const pendingActive = options.sync?.pending?.ids.includes(options.sync.identify(handle));
+  if (pendingActive && options.sync.pending.dueAt > Date.now()) return { triggered: false, reason: 'sync-retry-scheduled' };
+  refreshData({ db: handle, trigger, onWarn: options.onWarn, sync: options.sync, retryPending: Boolean(pendingActive) }).then(
     (summary) => {
       // A partial run publishes nothing, so the stale state persists: give
       // the failure a timed second chance (single-flight, backed off).
       if (summary?.status !== 'success') {
-        scheduleRefreshRetry(handle, { trigger, onWarn: options.onWarn });
+        scheduleRefreshRetry(handle, { trigger, onWarn: options.onWarn, sync: options.sync });
       }
     },
     (error) => {
@@ -1642,7 +1968,7 @@ export async function maybeAutoRefresh(db, options = {}) {
         }
       }
       if (error.code !== 'PUBLICATION_OUTCOME_UNKNOWN') {
-        scheduleRefreshRetry(handle, { trigger, onWarn: options.onWarn });
+        scheduleRefreshRetry(handle, { trigger, onWarn: options.onWarn, sync: options.sync });
       }
     },
   );

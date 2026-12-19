@@ -90,7 +90,7 @@ describe('data-status cold start', () => {
       vi.advanceTimersByTime(3000);
     });
     await flushReact(act);
-    expect(container.textContent).toContain('228776 observations stored');
+    expect(container.textContent).toContain('228,776 observations stored');
     expect(calls).toBe(2);
     cleanup();
   });
@@ -124,7 +124,7 @@ describe('data-status cold start', () => {
       vi.advanceTimersByTime(3000);
     });
     await flushReact(act);
-    expect(container.textContent).toContain('228776 observations stored');
+    expect(container.textContent).toContain('228,776 observations stored');
     expect(calls).toBe(2);
     cleanup();
   });

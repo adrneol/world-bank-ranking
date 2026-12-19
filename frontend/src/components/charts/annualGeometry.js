@@ -2,13 +2,13 @@
 export const seriesColor = (index) => `var(--chart-series-${index % 8})`;
 export const plotInsets = { top: 12, bottom: 14, timeline: 29 };
 
-export function annualGeometry(yearCount, maxGroup, type, viewportWidth) {
-  const minimumStep = type === 'bar' ? Math.max(30, maxGroup * 11 + 12) : 25;
-  const width = Math.max(viewportWidth, minimumStep * yearCount);
-  const step = width / Math.max(yearCount, 1);
+export function annualGeometry(slotCount, maxGroup, type, viewportWidth, categorical = false) {
+  const minimumStep = categorical ? 60 : type === 'bar' ? Math.max(30, maxGroup * 11 + 12) : 25;
+  const width = Math.max(viewportWidth, minimumStep * slotCount);
+  const step = width / Math.max(slotCount, 1);
   return { width, step, x: (index) => (index + 0.5) * step,
     barWidth: Math.min(29, (step - 10) / Math.max(maxGroup, 1) - 2),
-    tickEvery: Math.max(1, Math.ceil(62 / step), Math.ceil(yearCount / 24)) };
+    tickEvery: categorical ? 1 : Math.max(1, Math.ceil(62 / step), Math.ceil(slotCount / 24)) };
 }
 
 const transforms = {

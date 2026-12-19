@@ -59,7 +59,7 @@ import { rankCapitalDesc } from '../domain/capitalMovement.js';
 import { rankExternalDesc } from '../domain/externalMovement.js';
 import { rankPopulationDesc } from '../domain/populationMovement.js';
 import { rankFxDirected } from '../domain/fxMovement.js';
-import { COMPARE_REASON_CODES, resolveComparePlan } from '../domain/compareAnalysis.js';
+import { COMPARE_REASON_CODES, annualCompareMatchesEndpoints, resolveComparePlan } from '../domain/compareAnalysis.js';
 import {
   COVERAGE_BASIS,
   buildCompareUniverse,
@@ -550,6 +550,15 @@ function entityValueAt(slot, mode, year, modeValues) {
  *   operation?:string, groupMode?:string}} options
  */
 export async function buildCompareResponse(db, options = {}) {
+  const tx = await db.transaction('read');
+  try {
+    return await buildCompareSnapshot(tx, db, options);
+  } finally {
+    tx.close();
+  }
+}
+
+async function buildCompareSnapshot(db, cacheOwner, options) {
   const metric = METRICS[options.metricKey];
   if (!metric) {
     throw entityError(ENTITY_ERROR_CODES.INVALID_INDICATOR, `Unknown indicator "${options.metricKey}".`);
@@ -606,6 +615,10 @@ export async function buildCompareResponse(db, options = {}) {
   if (plan.error) {
     throw entityError(plan.error.code, plan.error.message);
   }
+  if (basis === 'fx_annual_change' && (plan.midYear != null || plan.endYear - plan.startYear !== 1)) {
+    throw entityError(ENTITY_ERROR_CODES.INVALID_YEAR_ORDER,
+      'Annual nominal FX change requires two consecutive years. Choose period nominal FX change for a longer interval.');
+  }
 
   const entityA = await resolveEntity(db, parseEntitySpec(options.entityA, options.labelA ?? null));
   const entityB = await resolveEntity(db, parseEntitySpec(options.entityB, options.labelB ?? null));
@@ -631,6 +644,7 @@ export async function buildCompareResponse(db, options = {}) {
     : null;
 
   const movementBasisResponse = await buildCompareMovementBasisResponse(db, {
+    cacheOwner,
     metric,
     basis,
     operation,
@@ -695,7 +709,7 @@ export async function buildCompareResponse(db, options = {}) {
     yearB: plan.periods.b,
     yearC: plan.periods.c,
   });
-  const cached = getCachedCompare(db, cacheKey);
+  const cached = getCachedCompare(cacheOwner, cacheKey);
   if (cached) {
     return { ...cached, cached: true };
   }
@@ -993,6 +1007,11 @@ export async function buildCompareResponse(db, options = {}) {
     movementRankingsByInterval,
     transformedRankingsByInterval,
   });
+  const trajectoryVerified = annualCompareMatchesEndpoints(comparison.intervalResults);
+  if (!trajectoryVerified) {
+    comparison.trajectoryIssue = 'ANNUAL_TRAJECTORY_MISMATCH';
+    comparison.intervalResults = comparison.intervalResults.map(interval => ({ ...interval, annual: null }));
+  }
 
   const lastUpdatedValues = [...vintageValues].sort();
   const vintageBlock = {
@@ -1044,7 +1063,7 @@ export async function buildCompareResponse(db, options = {}) {
   };
   // Only a fully produced response is cached. A blocked comparison is never
   // stored, so it can never conceal observations that arrived later.
-  setCachedCompare(db, cacheKey, response);
+  if (trajectoryVerified) setCachedCompare(cacheOwner, cacheKey, response);
   return response;
 }
 
@@ -1195,6 +1214,11 @@ function applyOperation({ entityA, entityB, results, modeValuesBySlot, metric, p
       coverage: sourceEntry.coverage ?? entry.coverage ?? null,
     };
   };
+  const endpointDelta = (first, current, transform, years) => {
+    if (!first.complete || !current.complete) return null;
+    const result = computeTransform(metric, transform, { a: first.value, b: current.value, years });
+    return result.computable ? { value: result.value, unit: result.unit } : null;
+  };
 
   const intervalLabel = (id) => ({ AB: 'A → B', AM: 'A → B', BC: 'B → C', MB: 'B → C', AC: 'A → C' })[id] ?? id;
   const lflAggregateBlocked = mode === 'like_for_like' && (isAggregate(entityA) || isAggregate(entityB));
@@ -1296,38 +1320,44 @@ function applyOperation({ entityA, entityB, results, modeValuesBySlot, metric, p
         id, label: intervalLabel(id), start, end, kind, formula: 'stored observations at the selected interval endpoints',
         unit: metric.unitLong ?? metric.unit, gapUnit: gapUnitFor(metric), observations: rankedObservations,
         a: { start: atStartA, end: atEndA }, b: { start: atStartB, end: atEndB },
+        absolute: !hardBlock && !lflAggregateBlocked && metric.validChangeTypes.includes(TRANSFORMS.ABSOLUTE_CHANGE)
+          && ['LEVEL', 'FLOW'].includes(metric.observationType) ? {
+            a: endpointDelta(atStartA, atEndA, TRANSFORMS.ABSOLUTE_CHANGE),
+            b: endpointDelta(atStartB, atEndB, TRANSFORMS.ABSOLUTE_CHANGE),
+          } : null,
         gap: { start: pointGap(atStartA, atStartB), end: pointGap(atEndA, atEndB) },
         available: pointGap(atStartA, atStartB).value !== null && pointGap(atEndA, atEndB).value !== null,
       };
     }
 
     if (kind === 'period' || kind === 'movement_period') {
-      const summarize = (slot) => {
+      const summarize = (slot, until = end) => {
         const byYear = new Map(observations[slot].map(({ year, value }) => [year, value]));
-        const values = years.map((year) => ({ year, value: byYear.get(year) ?? null }));
+        const relevantYears = years.filter(year => kind === 'period' ? year < until : year <= until);
+        const values = relevantYears.map((year) => ({ year, value: byYear.get(year) ?? null }));
         if (kind === 'period') {
           const compute = operation === 'period_total' ? periodSum : periodAverage;
-          return compute({ values, startYear: start, endYear: end }, metric);
+          return compute({ values, startYear: start, endYear: until }, metric);
         }
         let computed;
         if (operation === 'movement_inflation_cumulative') {
-          computed = cumulativeInflation(byYear, years);
+          computed = cumulativeInflation(byYear, relevantYears);
         } else if (operation === 'movement_period_average' && ['inflation_cpi', 'inflation_deflator'].includes(metric.key)) {
-          computed = periodAverageInflation(byYear, years);
+          computed = periodAverageInflation(byYear, relevantYears);
         } else if (['exports_current', 'imports_current'].includes(metric.key)) {
           computed = operation === 'movement_period_total'
-            ? tradePeriodTotal(byYear, years)
-            : tradePeriodAverage(byYear, years);
+            ? tradePeriodTotal(byYear, relevantYears)
+            : tradePeriodAverage(byYear, relevantYears);
         } else if (metric.key === 'fdi_inflows') {
           computed = operation === 'movement_period_total'
-            ? capitalPeriodSum(byYear, years)
-            : capitalPeriodAverage(byYear, years);
+            ? capitalPeriodSum(byYear, relevantYears)
+            : capitalPeriodAverage(byYear, relevantYears);
         } else if (metric.key === 'fdi_inflows_pct_gdp') {
-          computed = capitalPeriodAverage(byYear, years);
+          computed = capitalPeriodAverage(byYear, relevantYears);
         } else if (metric.key === 'remittances_received') {
           computed = operation === 'movement_period_total'
-            ? externalPeriodSum(byYear, years)
-            : externalPeriodAverage(byYear, years);
+            ? externalPeriodSum(byYear, relevantYears)
+            : externalPeriodAverage(byYear, relevantYears);
         }
         if (!computed) return { computable: false, value: null, reason: 'UNSUPPORTED_TRANSFORMATION', unit: null };
         const unit = operation === 'movement_inflation_cumulative' || ['inflation_cpi', 'inflation_deflator', 'fdi_inflows_pct_gdp'].includes(metric.key)
@@ -1341,7 +1371,7 @@ function applyOperation({ entityA, entityB, results, modeValuesBySlot, metric, p
           reason: computed.reason ?? null,
           description: computed.computable ? null : `Required annual observations are missing${computed.missingYears?.length ? `: ${computed.missingYears.join(', ')}` : '.'}`,
           unit,
-          provenance: { kind: 'APP_DERIVED', transform: plan.transform, formula: plan.formula, metricKey: metric.key, requiredObservationYears: years },
+          provenance: { kind: 'APP_DERIVED', transform: plan.transform, formula: plan.formula, metricKey: metric.key, requiredObservationYears: relevantYears },
         };
       };
       const aResult = summarize('a');
@@ -1378,10 +1408,21 @@ function applyOperation({ entityA, entityB, results, modeValuesBySlot, metric, p
       const gap = rankedAOut.computable && rankedBOut.computable && !hardBlock && !lflAggregateBlocked
         ? { value: rankedAOut.value - rankedBOut.value, unit: gapUnit, reason: null }
         : { value: null, unit: gapUnit, reason: hardBlock ?? (lflAggregateBlocked ? COMPARE_BLOCK_CODES.AGGREGATE_COVERAGE_NOT_COMPARABLE : rankedAOut.reason ?? rankedBOut.reason ?? ENTITY_ERROR_CODES.MISSING_REQUIRED_DATA) };
+      const runningValue = (slot, until) => {
+        if (until === start) return null;
+        if (observations[slot].some(entry => (kind === 'period' ? entry.year < until : entry.year <= until) && entry.available && !entry.complete)) return null;
+        const result = summarize(slot, until);
+        return result.computable ? result.value : null;
+      };
+      const annual = !hardBlock && !lflAggregateBlocked && end - start < 100 &&
+        !intervals.some(other => other.start === start && other.end > end)
+        ? Array.from({ length: end - start + 1 }, (_unused, offset) => ({
+            year: start + offset, a: runningValue('a', start + offset), b: runningValue('b', start + offset),
+          })) : null;
       return {
         id, label: intervalLabel(id), start, end, kind, formula: plan.formula,
         unit: rankedAOut.unit ?? rankedBOut.unit ?? metric.unitLong ?? metric.unit, gapUnit, observations,
-        a: rankedAOut, b: rankedBOut, gap, available: gap.value !== null,
+        a: rankedAOut, b: rankedBOut, gap, available: gap.value !== null, annual, annualKind: 'running_period',
         requiredObservationYears: years,
         boundary: interval.inclusiveStart === false
           ? { start, end, inclusiveStart: false, inclusiveEnd: true }
@@ -1403,11 +1444,24 @@ function applyOperation({ entityA, entityB, results, modeValuesBySlot, metric, p
     };
     const aResult = computeFor('a');
     const bResult = computeFor('b');
+    const yearDelta = (slot, year, transform = transformCode) =>
+      endpointDelta(observationAt(slot, start), observationAt(slot, year), transform, year - start);
+    const canPlot = !hardBlock && !lflAggregateBlocked;
+    // The overall trajectory already contains the first interval's endpoint.
+    const hasLongerInterval = intervals.some(other => other.start === start && other.end > end);
+    const annual = canPlot && !hasLongerInterval
+      ? plan.seriesYears.filter(year => year >= start && year <= end).map(year => ({
+          year, a: yearDelta('a', year)?.value ?? null, b: yearDelta('b', year)?.value ?? null,
+        }))
+      : null;
+    const absolute = canPlot && transformCode === TRANSFORMS.PERCENT_CHANGE && metric.validChangeTypes.includes(TRANSFORMS.ABSOLUTE_CHANGE)
+      ? { a: yearDelta('a', end, TRANSFORMS.ABSOLUTE_CHANGE), b: yearDelta('b', end, TRANSFORMS.ABSOLUTE_CHANGE) }
+      : null;
     const gapUnit = transformCode === TRANSFORMS.ABSOLUTE_CHANGE
       ? gapUnitFor(metric)
       : transformCode === TRANSFORMS.PERCENTAGE_POINT_CHANGE || transformCode === TRANSFORMS.INDEX_POINT_CHANGE
         ? (aResult.unit ?? bResult.unit ?? gapUnitFor(metric)) : 'percentage points';
-    return finish(aResult, bResult, gapUnit, plan.formula, { years: end - start });
+    return finish(aResult, bResult, gapUnit, plan.formula, { years: end - start, annual, absolute });
   });
 
   if (hardBlock) {

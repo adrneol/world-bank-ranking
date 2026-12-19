@@ -1,6 +1,7 @@
 import { METRICS } from '../config.js';
 import { getEligibleObservationsForYears, getIndicatorByMetricKey, getObservationsForEntityList } from '../db/repository.js';
 import { COMPARE_BASIS_LEGS, calculateCompareBasis } from '../domain/compareBasis.js';
+import { annualCompareMatchesEndpoints } from '../domain/compareAnalysis.js';
 import { EXTERNAL_BASIS_INFO, rankExternalDesc } from '../domain/externalMovement.js';
 import { CAPITAL_BASIS_INFO, rankCapitalDesc } from '../domain/capitalMovement.js';
 import { computeTransform, TRANSFORMS } from '../domain/transforms.js';
@@ -71,17 +72,15 @@ function valueForEntity({ entity, legs, basis, year, startYear, endYear, mode, c
   return { available: calculated.computable, value: calculated.value, complete: calculated.computable, reason: calculated.reason, missingYears: calculated.missingYears ?? [], provenance: 'APP_DERIVED' };
 }
 
-function completeCountries(legs, years) {
-  const universe = new Set();
-  for (const map of Object.values(legs)) for (const iso3 of map.keys()) universe.add(iso3);
-  return [...universe].filter((iso3) => Object.values(legs).every((byIso) => {
+function completeCountries(legs, years, eligibleCountries) {
+  return [...eligibleCountries].filter((iso3) => Object.values(legs).every((byIso) => {
     const values = byIso.get(iso3);
     return values && years.every((year) => Number.isFinite(values.get(year)));
   })).sort();
 }
 
-function candidateRows(legs, years) {
-  return new Map(years.map((year) => [year, [...new Set(Object.values(legs).flatMap((byIso) => [...byIso.keys()]))]
+function candidateRows(legs, years, eligibleCountries) {
+  return new Map(years.map((year) => [year, [...eligibleCountries]
     .filter((iso3) => Object.values(legs).every((byIso) => Number.isFinite(byIso.get(iso3)?.get(year))))
     .map((iso3) => ({ iso3, value: 1 }))]));
 }
@@ -94,6 +93,7 @@ function operationTransform(operation) {
 
 /** Build a Compare response for a registered Movement basis with extra legs. */
 export async function buildCompareMovementBasisResponse(db, {
+  cacheOwner = db,
   metric, basis, operation, groupMode, entityA, entityB, plan, capability, capabilityMismatch,
   entitySpecA, entitySpecB, labelA, labelB,
 }) {
@@ -126,32 +126,39 @@ export async function buildCompareMovementBasisResponse(db, {
     legIndicators[key] = indicator;
     const signals = await compareInvalidationSignals(db, indicator.id, allCalculationYears);
     contentVersion = signals.contentVersion;
-    signatures.push(`${key}:${signals.signature.rows}:${signals.signature.minVintage ?? '-'}:${signals.signature.maxVintage ?? '-'}`);
-    const rows = await getEligibleObservationsForYears(db, indicator.id, allCalculationYears);
-    for (const row of rows) if (row.wbLastUpdated) vintageValues.add(row.wbLastUpdated);
-    legs[key] = indexRows(rows);
-  }
-  const selectedIso = [entityA.iso3, entityB.iso3].filter(Boolean);
-  for (const [key, indicator] of Object.entries(legIndicators)) {
-    const explicit = selectedIso.length ? await getObservationsForEntityList(db, indicator.id, selectedIso, allCalculationYears) : [];
-    for (const row of explicit) if (row.wbLastUpdated) vintageValues.add(row.wbLastUpdated);
-    for (const [iso, values] of indexRows(explicit)) legs[key].set(iso, values);
+    // A committed generation is authoritative for every leg in this read
+    // snapshot. Legacy databases alone need per-indicator signatures.
+    if (signals.signature) signatures.push([key, signals.signature]);
   }
   const cacheKey = compareCacheKey({
     contentVersion,
-    signature: { rows: signatures.join('|'), minVintage: null, maxVintage: null },
+    signature: signatures.length ? signatures : null,
     metricKey: metric.key, basis, operation, mode: groupMode,
     entityA: entitySpecA, entityB: entitySpecB, labelA: labelA ?? '', labelB: labelB ?? '',
     yearA: plan.periods.a, yearB: plan.periods.b, yearC: plan.periods.c,
   });
-  const cached = getCachedCompare(db, cacheKey);
+  const cached = getCachedCompare(cacheOwner, cacheKey);
   if (cached) return { ...cached, cached: true };
+
+  const selectedIso = [entityA.iso3, entityB.iso3].filter(Boolean);
+  const eligibleCountries = new Set();
+  for (const [key, indicator] of Object.entries(legIndicators)) {
+    const rows = await getEligibleObservationsForYears(db, indicator.id, allCalculationYears);
+    for (const row of rows) {
+      eligibleCountries.add(row.iso3);
+      if (row.wbLastUpdated) vintageValues.add(row.wbLastUpdated);
+    }
+    legs[key] = indexRows(rows);
+    const explicit = selectedIso.length ? await getObservationsForEntityList(db, indicator.id, selectedIso, allCalculationYears) : [];
+    for (const row of explicit) if (row.wbLastUpdated) vintageValues.add(row.wbLastUpdated);
+    for (const [iso, values] of indexRows(explicit)) legs[key].set(iso, values);
+  }
 
   const completeYears = PERIOD_BASES.has(basis)
     ? unique(plan.intervals.flatMap(({ start, end }) => span(start + 1, end)))
     : responsePlanYears;
   const mode = groupMode;
-  const rawComplete = completeCountries(legs, completeYears);
+  const rawComplete = completeCountries(legs, completeYears, eligibleCountries);
   // Freeze one basis-specific universe: countries must be calculable for every
   // selected interval/endpoint, including the Movement denominator rules.
   const isCountryCalculable = (iso3) => {
@@ -169,7 +176,7 @@ export async function buildCompareMovementBasisResponse(db, {
   const participants = [entityA, entityB].flatMap((entity) => entity.kind === ENTITY_KINDS.CUSTOM_GROUP
     ? entity.members.map((iso3) => ({ iso3, role: 'group_member' }))
     : entity.iso3 ? [{ iso3: entity.iso3, role: 'entity' }] : []);
-  const universeRows = candidateRows(legs, completeYears);
+  const universeRows = candidateRows(legs, completeYears, eligibleCountries);
   const baseUniverse = buildCompareUniverse({ rowsByYear: universeRows, requiredObservationYears: completeYears, participants, mode });
   const nonComputable = rawComplete.filter((iso3) => !isCountryCalculable(iso3)).map((iso3) => ({
     iso3,
@@ -207,7 +214,7 @@ export async function buildCompareMovementBasisResponse(db, {
   const blockedCapability = capabilityMismatch ? ENTITY_ERROR_CODES.UNSUPPORTED_ENTITY_COMBINATION : null;
   const entities = { a: entityA, b: entityB };
   const rowsForRanking = (basis, interval, annualYear = null) => {
-    const candidates = mode === 'like_for_like' ? commonCountries : [...new Set(Object.values(legs)[0].keys())];
+    const candidates = mode === 'like_for_like' ? commonCountries : eligibleCountries;
     const rows = [];
     for (const iso3 of candidates) {
       const value = annualYear !== null
@@ -253,9 +260,10 @@ export async function buildCompareMovementBasisResponse(db, {
     return [key, values];
   }));
   const operationCode = operationTransform(operation);
-  const intervals = operation === 'level'
-    ? plan.intervals
-    : plan.intervals;
+  const intervals = plan.intervals;
+  const transform = (first, last) => first.available && last.available
+    ? computeTransform(operationMetric, operationCode, { a: first.value, b: last.value })
+    : { computable: false, value: null, reason: first.reason ?? last.reason ?? 'MISSING_REQUIRED_DATA', unit: operationMetric.unit };
   const intervalResults = [];
   for (const interval of intervals) {
     const isPeriodBasis = PERIOD_BASES.has(basis);
@@ -286,9 +294,6 @@ export async function buildCompareMovementBasisResponse(db, {
         aValue = endValue;
         bValue = otherEnd;
       } else {
-        const transform = (first, last) => first.available && last.available
-          ? computeTransform(operationMetric, operationCode, { a: first.value, b: last.value })
-          : { computable: false, value: null, reason: first.reason ?? last.reason ?? 'MISSING_REQUIRED_DATA', unit: operationMetric.unit };
         aValue = transform(startValue, endValue);
         bValue = transform(otherStart, otherEnd);
       }
@@ -298,7 +303,7 @@ export async function buildCompareMovementBasisResponse(db, {
       : operation === 'level'
         ? rowsForRanking(basis, interval, interval.end)
         : (() => {
-            const candidates = mode === 'like_for_like' ? commonCountries : [...new Set(Object.values(legs)[0].keys())];
+            const candidates = mode === 'like_for_like' ? commonCountries : eligibleCountries;
             const rows = [];
             for (const iso3 of candidates) {
               const first = valueForEntity({ entity: { kind: ENTITY_KINDS.COUNTRY, iso3 }, legs, basis, year: interval.start, mode: 'observed' });
@@ -338,13 +343,22 @@ export async function buildCompareMovementBasisResponse(db, {
           reason: comparisonBlocked ?? (gapValue === null ? aOut.reason ?? bOut.reason ?? 'MISSING_REQUIRED_DATA' : null),
         }
       : { value: gapValue, unit: gapUnit, reason: gapValue === null ? comparisonBlocked ?? aOut.reason ?? bOut.reason ?? 'MISSING_REQUIRED_DATA' : null };
+    const annual = !comparisonBlocked && (isPeriodBasis || operation !== 'level') &&
+      !intervals.some(other => other.start === interval.start && other.end > interval.end)
+      ? plan.seriesYears.filter(year => year >= interval.start && year <= interval.end).map(year => ({
+          year,
+          a: isPeriodBasis ? getValue(entityA, { start: interval.start, end: year }).value : transform(startValue, getValue(entityA, interval, year)).value,
+          b: isPeriodBasis ? getValue(entityB, { start: interval.start, end: year }).value : transform(otherStart, getValue(entityB, interval, year)).value,
+        }))
+      : null;
     intervalResults.push({
       id: interval.id, label: interval.label ?? interval.id, start: interval.start, end: interval.end,
       kind: isPeriodBasis ? 'movement_period' : operation === 'level' ? 'level' : 'change',
       basisDriven: true, basisPeriod: isPeriodBasis, requiredObservationYears: isPeriodBasis ? span(interval.start + 1, interval.end) : [interval.start, interval.end],
+      ...(isPeriodBasis ? { boundary: { start: interval.start, end: interval.end, inclusiveStart: false, inclusiveEnd: true } } : {}),
       formula: isPeriodBasis ? info.formula : operation === 'level' ? info.formula : `${operationMetric.key}: ${operation}`,
       unit: aOut.unit, gapUnit, observations: { a: aObs, b: bObs }, a: aOut, b: bOut, gap,
-      available: gapValue !== null,
+      available: gapValue !== null, annual, ...(isPeriodBasis ? { annualKind: 'running_period' } : {}),
     });
   }
   const chosenYears = unique([...responsePlanYears, ...(plan.periods.c !== null ? [plan.periods.c] : [])]);
@@ -366,10 +380,13 @@ export async function buildCompareMovementBasisResponse(db, {
       coverage: {
         requiredObservationYears: completeYears,
         complete: entity.kind === ENTITY_KINDS.CUSTOM_GROUP ? usedMembers.length === entity.members.length : chosenYears.every((year) => values[year]?.available),
-        missingYears: entity.kind === ENTITY_KINDS.CUSTOM_GROUP ? completeYears.filter((year) => entity.members.some((iso) => !completeCountries(legs, [year]).includes(iso))) : chosenYears.filter((year) => !values[year]?.available),
+        missingYears: entity.kind === ENTITY_KINDS.CUSTOM_GROUP ? completeYears.filter((year) => entity.members.some((iso) => !completeCountries(legs, [year], eligibleCountries).includes(iso))) : chosenYears.filter((year) => !values[year]?.available),
         excludedMembers: entity.kind === ENTITY_KINDS.CUSTOM_GROUP ? entity.members.filter((iso) => !usedMemberSet.has(iso)) : [],
       },
-      series: { points: PERIOD_BASES.has(basis) ? [] : chosenYears.map((year) => ({ year, value: values[year]?.value ?? null })) },
+      series: { points: PERIOD_BASES.has(basis) ? [] : plan.seriesYears.map((year) => {
+        const point = values[year] ?? getValue(entity, null, year);
+        return { year, value: point.value ?? null, complete: point.complete };
+      }) },
     };
   }
   const analysis = {
@@ -390,6 +407,11 @@ export async function buildCompareMovementBasisResponse(db, {
     intervalResults,
     unit: intervalResults[0]?.gapUnit ?? info.gapUnit,
   };
+  const trajectoryVerified = annualCompareMatchesEndpoints(intervalResults);
+  if (!trajectoryVerified) {
+    comparison.trajectoryIssue = 'ANNUAL_TRAJECTORY_MISMATCH';
+    comparison.intervalResults = intervalResults.map(interval => ({ ...interval, annual: null }));
+  }
   const vintages = [...vintageValues].sort();
   const response = {
     available: true, reason: null, entities, metric: { ...describeMeasure(actualMetric), key: actualMetric.key, label: actualMetric.label ?? actualMetric.title ?? actualMetric.name, unit: info.unit, unitLong: info.unit },
@@ -403,6 +425,6 @@ export async function buildCompareMovementBasisResponse(db, {
       warning: vintages.length > 1 ? 'Source legs carry different World Bank vintages; the derived result combines those stored vintages.' : null,
     }, source: sourceAttribution({ focusCountryRole: 'application_default_not_comparison_focus' }), cached: false,
   };
-  setCachedCompare(db, cacheKey, response);
+  if (trajectoryVerified) setCachedCompare(cacheOwner, cacheKey, response);
   return response;
 }

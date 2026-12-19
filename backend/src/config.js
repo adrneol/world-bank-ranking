@@ -54,6 +54,12 @@ function num(name, fallback) {
   return n;
 }
 
+function positiveNumber(name, fallback) {
+  const value = num(name, fallback);
+  if (value <= 0) throw new Error(`Environment variable ${name} must be greater than zero.`);
+  return value;
+}
+
 function bool(name, fallback) {
   const raw = process.env[name];
   if (raw === undefined || raw === null || String(raw).trim() === '') return fallback;
@@ -1496,7 +1502,7 @@ export const config = Object.freeze({
   ingestStartYear: int('INGEST_START_YEAR', 1960),
   get ingestEndYear() { return ingestYearLimit ?? calendarYear(); },
 
-  cacheTtlHours: num('CACHE_TTL_HOURS', 24),
+  cacheTtlHours: positiveNumber('CACHE_TTL_HOURS', 24),
   neighborsDefault: int('RANK_NEIGHBORS_DEFAULT', 5),
 
   // Manual-refresh admin token. Empty (default) means the refresh endpoint is
@@ -1553,6 +1559,9 @@ export const config = Object.freeze({
   // warning) instead of failing. Never masks an outage with an empty
   // database, and never triggers a full seed merely because local is empty.
   allowLocalDbFallback: bool('ALLOW_LOCAL_DB_FALLBACK', true),
+  // Production disk declaration supplied by the host/operator. A relative
+  // application directory is not evidence of durable SQLite storage.
+  sqlitePersistentDirectory: str('SQLITE_PERSISTENT_DIRECTORY', ''),
 });
 
 /** Data-source attribution used throughout API responses and the UI. */

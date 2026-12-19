@@ -206,6 +206,7 @@ export function getDb() {
   }
   const file = config.databaseFile;
   assertNotProtectedDatabase(file);
+  assertProductionLocalStorage(file);
   if (file !== ':memory:') {
     fs.mkdirSync(path.dirname(file), { recursive: true });
   }
@@ -233,7 +234,53 @@ export function createPrimaryHandle() {
   if (config.tursoDatabaseUrl === '') {
     throw new Error('Recovery probe requires TURSO_DATABASE_URL to be set.');
   }
+  return createConfiguredTursoHandle();
+}
+
+/** The configured Turso store can be maintained even when SQLite serves. */
+export function createConfiguredTursoHandle() {
+  if (!config.tursoDatabaseUrl) throw new Error('Turso synchronization requires a configured database.');
   return createClient({ url: config.tursoDatabaseUrl, authToken: config.tursoAuthToken || undefined });
+}
+
+/** An operator-declared production disk must exist, contain the resolved
+ * database location, and be writable. Do not create an alleged mount point. */
+export function persistentLocalStorageAvailable(file = config.databaseFile, directory = config.sqlitePersistentDirectory) {
+  if (!directory || !path.isAbsolute(directory)) return false;
+  try {
+    const root = fs.realpathSync(directory);
+    const parent = fs.realpathSync(path.dirname(file));
+    const within = candidate => {
+      const relative = path.relative(root, candidate);
+      return relative === '' || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep));
+    };
+    if (!within(parent) || !fs.statSync(root).isDirectory()) return false;
+    fs.accessSync(parent, fs.constants.R_OK | fs.constants.W_OK);
+    if (fs.existsSync(file)) {
+      if (!within(fs.realpathSync(file)) || !fs.statSync(file).isFile()) return false;
+      fs.accessSync(file, fs.constants.R_OK | fs.constants.W_OK);
+    }
+    return true;
+  } catch { return false; }
+}
+
+function assertProductionLocalStorage(file) {
+  if (process.env.NODE_ENV === 'production' && !persistentLocalStorageAvailable(file)) {
+    const error = new Error('Persistent writable SQLite storage has not been verified.');
+    error.code = 'SQLITE_PERSISTENCE_UNVERIFIED';
+    throw error;
+  }
+}
+
+/** Open and initialize the separately configured SQLite store for syncing. */
+export async function createSynchronizationLocalHandle() {
+  const file = config.databaseFile;
+  assertNotProtectedDatabase(file);
+  assertProductionLocalStorage(file);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const handle = createClient({ url: pathToFileURL(file).href });
+  try { await initDatabase(handle, { localFile: true }); return handle; }
+  catch (error) { handle.close(); throw error; }
 }
 
 /** Lightweight reachability check (used at boot for fallback decisions). */
@@ -259,6 +306,7 @@ export function closeDb() {
 export async function openExistingLocalDb() {
   const file = config.databaseFile;
   assertNotProtectedDatabase(file);
+  if (process.env.NODE_ENV === 'production' && resolveDbMode() === 'turso' && !persistentLocalStorageAvailable(file)) return null;
   let handle;
   let usable = false;
   try {

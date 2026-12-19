@@ -70,6 +70,35 @@ test('REAL values bound as text round-trip bitwise-identically', async () => {
   }
 });
 
+test('bulk observation upserts preserve exact values with bounded multi-row statements', async () => {
+  const { createMemoryDb } = await import('../src/db/index.js');
+  const repo=await import('../src/db/repository.js');
+  const {observeDatabase}=await import('../src/db/metrics.js');
+  const db=await createMemoryDb();
+  try {
+    const countries=Array.from({length:30},(_,i)=>({id:`T${String(i).padStart(2,'0')}`,name:`Fixture ${i}`,isAggregate:false}));
+    await repo.upsertCountries(db,countries);
+    await repo.upsertIndicator(db,{indicatorCode:'X.A',key:'m',name:'M',unit:'u'});
+    const indicatorId=(await repo.getIndicatorByMetricKey(db,'m')).id;
+    const rows=countries.flatMap(country=>Array.from({length:65},(_,i)=>{
+      const raw=i===0?'1.44505532582099e-9':String(i===1?0:-i-0.125);
+      return {countryId:country.id,indicatorId,year:1960+i,value:Number(raw),valueRaw:raw,wbLastUpdated:'2026-01-01'};
+    }));
+    const measured=observeDatabase(db);
+    const start=performance.now();
+    await repo.upsertObservations(measured.db,rows);
+    const elapsedMs=performance.now()-start;
+    const counters=measured.snapshot();
+    assert.equal(counters.observationRowsAffected,1950);
+    assert.equal(counters.observationStatements,20);
+    assert.equal(counters.commits,1);
+    const stored=(await db.execute('SELECT country_id,year,value,value_raw,wb_last_updated FROM observations ORDER BY country_id,year')).rows;
+    assert.deepEqual(stored.map(row=>[row.country_id,row.year,row.value,row.value_raw,row.wb_last_updated]),
+      rows.map(row=>[row.countryId,row.year,row.value,row.valueRaw,row.wbLastUpdated]));
+    console.log(JSON.stringify({scenario:'bulk upsert',elapsedMs,...counters}));
+  } finally {db.close();}
+});
+
 test('openExistingLocalDb returns null when no local file exists', async () => {
   const { openExistingLocalDb, resolveDbMode } = await import('../src/db/index.js');
   assert.equal(resolveDbMode(), 'local', 'no TURSO_DATABASE_URL means local backend');

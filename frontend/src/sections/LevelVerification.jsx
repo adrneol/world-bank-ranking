@@ -6,7 +6,8 @@ import { AnalyticalTable } from '../components/AnalyticalTable.jsx';
  */
 
 import { api } from '../api/client.js';
-import { metricTitle } from '../config/metrics.js';
+import { metricDecimals, metricTitle } from '../config/metrics.js';
+import { RankingContextChart } from '../components/RankingEvidence.jsx';
 import { useApi } from '../hooks/useApi.js';
 import { formatRank } from '../utils/format.js';
 import { Section, StatusBlock } from '../components/ui.jsx';
@@ -105,6 +106,9 @@ export default function LevelVerification({ year, metricKey, neighbors, country,
             </div>
           </dl>
           <VerifyTable focus={data.focus} above={data.above} below={data.below} />
+          <RankingContextChart rows={[...(data.above ?? []), { ...data.focus, isFocus: true }, ...(data.below ?? [])]}
+            country={displayName} unit={data.focus.unit} decimals={metricDecimals(metricKey)} valueKey="rawValue"
+            year={year} denominator={data.total} />
           <p className="footnote">
             Exactly {data.focus.rowsAbove} valid rows precede {displayName}. Neighbors come from the same {metricTitle(metricKey)}{' '}
             ranking — never another metric.

@@ -102,7 +102,7 @@ function requiredLine(section) {
 /* Controls                                                             */
 /* ------------------------------------------------------------------ */
 
-export function FxMovementControls({ availableYears, yearA, yearB, yearMid, metricKey, basis, country, countries, groupType, groupValue, groupOptions, onYearA, onYearB, onYearMid, onMetric, onBasis, onCountry, onGroupType, onGroupValue, onSwap }) {
+export function FxMovementControls({ availableYears, yearA, yearB, yearMid, metricKey, basis, country, countries, onYearA, onYearB, onYearMid, onMetric, onBasis, onCountry }) {
   const validMidYears = (availableYears ?? []).filter(
     (y) => yearA != null && yearB != null && y > Math.min(yearA, yearB) && y < Math.max(yearA, yearB),
   );
@@ -114,22 +114,6 @@ export function FxMovementControls({ availableYears, yearA, yearB, yearMid, metr
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [metricKey]);
-  const groupTypeOptions = useMemo(() => {
-    const opts = [{ value: '', label: 'All economies' }];
-    if (groupOptions?.supported) {
-      if (groupOptions.supported.income_level?.length) opts.push({ value: 'income_level', label: 'Income group (World Bank)' });
-      if (groupOptions.supported.region?.length) opts.push({ value: 'region', label: 'Region (World Bank)' });
-      if (groupOptions.supported.lending_type?.length) opts.push({ value: 'lending_type', label: 'Lending type (World Bank)' });
-    }
-    return opts;
-  }, [groupOptions]);
-  const groupValueOptions = useMemo(() => {
-    if (!groupType || !groupOptions?.supported?.[groupType]) return [{ value: 'All', label: 'All' }];
-    return [
-      { value: 'All', label: 'All' },
-      ...groupOptions.supported[groupType].map((r) => ({ value: String(r.value), label: `${r.value} (${r.eligibleCount})` })),
-    ];
-  }, [groupType, groupOptions]);
   return (
     <form className="filter-grid" onSubmit={(e) => e.preventDefault()} aria-label="Exchange Rate comparison controls">
       <FocusPicker countries={countries} value={country} onChange={(v) => onCountry?.(v)} id="mv-country" />
@@ -175,27 +159,6 @@ export function FxMovementControls({ availableYears, yearA, yearB, yearMid, metr
         options={(availableYears ?? []).map((y) => ({ value: String(y), label: String(y) }))}
         onChange={(v) => onYearB(Number(v))}
       />
-      <Field label="Swap" htmlFor="mv-swap">
-        <button id="mv-swap" type="button" className="btn btn-secondary" onClick={onSwap} aria-label="Swap start and end years">
-          ⇄ Swap start/end
-        </button>
-      </Field>
-      <SearchableSelect
-        id="mv-group-type"
-        label="Country group"
-        value={groupType ?? ''}
-        options={groupTypeOptions}
-        onChange={(v) => { onGroupType?.(v === '' ? null : v); onGroupValue?.('All'); }}
-      />
-      {groupType ? (
-        <SearchableSelect
-          id="mv-group-value"
-          label={groupType === 'income_level' ? 'Income group' : groupType === 'region' ? 'Region' : 'Lending type'}
-          value={groupValue ?? 'All'}
-          options={groupValueOptions}
-          onChange={(v) => onGroupValue?.(v)}
-        />
-      ) : null}
     </form>
   );
 }
@@ -776,8 +739,6 @@ function FxSetPartition({ sets }) {
 
 export default function FxMovement({ availableYears, yearA, yearB, yearMid = null, metricKey, basis, country, countries = [], focusName = country ?? 'Selected economy', onYearA, onYearB, onYearMid, onMetric, onBasis, onCountry }) {
   const [preferredMode, setPreferredMode] = useState('observed');
-  const [groupType, setGroupType] = useState(null);
-  const [groupValue, setGroupValue] = useState('All');
   const [commonOpen, setCommonOpen] = useState(false);
   const [listsOpen, setListsOpen] = useState(false);
   const breakerActive = yearMid != null && yearA != null && yearB != null && yearMid > Math.min(yearA, yearB) && yearMid < Math.max(yearA, yearB);
@@ -786,9 +747,7 @@ export default function FxMovement({ availableYears, yearA, yearB, yearMid = nul
     if (opts.some((b) => b.id === basis)) return basis;
     return opts[0]?.id;
   }, [metricKey, basis, yearA, yearB]);
-  const groupsKey = 'fx-groups';
-  const { data: groups } = useApi((signal) => api.fxGroups({ signal }), groupsKey, { enabled: true });
-  const depsKey = `fx:${metricKey}:${effectiveBasis}:${yearA ?? ''}:${yearB ?? ''}:${breakerActive ? yearMid : 'none'}:${country}:${groupType ?? 'all'}:${groupValue ?? 'All'}`;
+  const depsKey = `fx:${metricKey}:${effectiveBasis}:${yearA ?? ''}:${yearB ?? ''}:${breakerActive ? yearMid : 'none'}:${country}`;
   const { data, loading, error, retry } = useApi(
     (signal) =>
       api.fxMovement(
@@ -799,7 +758,7 @@ export default function FxMovement({ availableYears, yearA, yearB, yearMid = nul
           yearB,
           ...(breakerActive ? { yearMid } : {}),
           country,
-          ...(groupType && groupValue && groupValue !== 'All' ? { groupType, group: groupValue } : {}),
+          annual: true,
         },
         { signal },
       ),
@@ -863,18 +822,12 @@ export default function FxMovement({ availableYears, yearA, yearB, yearMid = nul
         basis={effectiveBasis}
         country={country}
         countries={countries}
-        groupType={groupType}
-        groupValue={groupValue}
-        groupOptions={groups}
         onYearA={onYearA}
         onYearB={onYearB}
         onYearMid={onYearMid}
         onMetric={onMetric}
         onBasis={onBasis}
         onCountry={onCountry}
-        onGroupType={setGroupType}
-        onGroupValue={setGroupValue}
-        onSwap={() => { if (yearA != null && yearB != null) { onYearA(yearB); onYearB(yearA); } }}
       />
       <p className="card-unit">
         Exchange Rate · Official FX vs USD · Nominal official exchange-rate movement vs USD.
@@ -916,7 +869,8 @@ export default function FxMovement({ availableYears, yearA, yearB, yearMid = nul
               unit={unit}
               source="World Bank WDI"
             >
-              <AnnualOrCategoricalChart entries={levelChart.map((e) => ({ name: e.name, value: e.value }))} unit={unit} decimals={2} />
+              <AnnualOrCategoricalChart entries={levelChart} annualPoints={data.annualSeries?.observed}
+                referenceYears={[yearA, yearMid, yearB]} unit={unit} decimals={2} />
             </ChartCard>
           ) : null}
 
@@ -928,7 +882,8 @@ export default function FxMovement({ availableYears, yearA, yearB, yearMid = nul
               unit="Nominal FX change vs USD (%)"
               source="World Bank WDI; calculated by this application"
             >
-              <AnnualOrCategoricalChart entries={activeChart.entries} series={series} unit="Nominal FX change vs USD (%)" decimals={2} />
+              <AnnualOrCategoricalChart entries={activeChart.entries} annualPoints={data.annualSeries?.[mode]}
+                referenceYears={isAnnual ? [yearA, yearMid, yearB] : undefined} series={series} unit="Nominal FX change vs USD (%)" decimals={2} />
             </ChartCard>
           ) : null}
             </>
@@ -962,7 +917,7 @@ export default function FxMovement({ availableYears, yearA, yearB, yearMid = nul
               </p>
               <button
                 type="button"
-                className="btn btn-secondary"
+                className="evidence-disclosure"
                 onClick={() => setCommonOpen((v) => !v)}
                 aria-expanded={commonOpen}
               >
@@ -979,7 +934,7 @@ export default function FxMovement({ availableYears, yearA, yearB, yearMid = nul
               </p>
               <button
                 type="button"
-                className="btn btn-secondary"
+                className="evidence-disclosure"
                 onClick={() => setListsOpen((v) => !v)}
                 aria-expanded={listsOpen}
               >
@@ -1013,8 +968,7 @@ export default function FxMovement({ availableYears, yearA, yearB, yearMid = nul
               {data.observed?.[0]?.requiredYears?.length
                 ? ` ${requiredLine(data.observed[0])} for the first comparison.`
                 : ''}
-              Country group: {data.group?.value ?? 'All'}
-              {groupType ? ` (${groupType})` : ''} — applied before data-validity checks.
+              Universe: eligible economies, subject to data-validity checks.
               Classifications are the current retrieved vintage, not historical fact.
             </p>
             <p className="card-unit">

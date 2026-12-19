@@ -37,6 +37,10 @@ describe('economic chart policies', () => {
     expect(formatAnnualReadout(-6.18347213, 'annual %')).toBe('-6.18%');
     expect(formatAnnualReadout(0, 'annual %')).toBe('0.00%');
     expect(formatAnnualReadout(null, 'annual %')).toBe('Missing');
+    expect(formatAnnualReadout(1_440_000_000, 'people')).toBe('1.44B people');
+    expect(formatAnnualReadout(25_000_000, 'people')).toBe('25.00M people');
+    expect(formatAnnualReadout(0.00003, 'annual %')).toBe('0.000030%');
+    expect(formatTickValue(2.7e12, 2, 'annual %')).toBe('+2.7T%');
   });
 });
 

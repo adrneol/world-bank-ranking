@@ -38,13 +38,16 @@ test('a running process resolves automatic UTC acquisition at each refresh bound
     assert.equal(result.status,'success');assert.equal(result.requestedEndYear,2027);
     assert.ok(stub.state.requests.some(request=>String(request.params.date).endsWith(':2027')));
     mock.timers.setTime(Date.UTC(2027,0,2,1));
-    const {maybeAutoRefresh}=await import('../src/wb/ingest.js');const {startMaintenance}=await import('../src/services/maintenance.js');
+    const {maybeAutoRefresh,isRefreshInProgress}=await import('../src/wb/ingest.js');const {startMaintenance}=await import('../src/services/maintenance.js');
     let tick;const previous=(await repo.getLatestFetchRun(db,{status:null})).id;
     const stop=startMaintenance(()=>maybeAutoRefresh(db,{ttlHours:24,autoStale:true}),{schedule:fn=>{tick=fn;return {unref(){}};}});
     try{
       await tick();const deadline=performance.now()+60000;let run;
-      while(performance.now()<deadline){run=await repo.getLatestFetchRun(db,{status:null});if(run.id>previous&&run.status!=='running')break;await new Promise(resolve=>setTimeout(resolve,10));}
+      // The successful ledger can commit before the process-wide refresh
+      // finishes releasing its lease and staging resources.
+      while(performance.now()<deadline){run=await repo.getLatestFetchRun(db,{status:null});if(run.id>previous&&run.status!=='running'&&!isRefreshInProgress())break;await new Promise(resolve=>setTimeout(resolve,10));}
       assert.equal(run.status,'success');assert.ok(run.id>previous);assert.equal(run.trigger,'ttl');assert.equal(run.requested_end_year,2027,'owned maintenance uses the fresh UTC year without a visitor refresh');
+      assert.equal(isRefreshInProgress(),false);
     }finally{stop();}
     mock.timers.setTime(Date.UTC(2029,0,1));assert.equal(config.ingestEndYear,2029);
   }finally{db.close();top=2025;}

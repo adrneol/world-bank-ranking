@@ -15,6 +15,7 @@ import {
   COMPARE_OPERATIONS,
   METRIC_FAMILIES,
   SUBJECTS,
+  compareMethodOptions,
   hydrateRegistry,
   metricKeysForSubject,
   resolveMetricKey,
@@ -54,7 +55,7 @@ const Coverage = lazy(() => import('./sections/Coverage.jsx'));
 const AuditSource = lazy(() => import('./sections/AuditSource.jsx'));
 const DataStatus = lazy(() => import('./sections/DataStatus.jsx'));
 
-const PARAMS = ['startYear', 'endYear', 'year', 'metric', 'neighbors', 'fromYear', 'view', 'yearA', 'yearB', 'yearMid', 'basis', 'country', 'cmpEntityA', 'cmpEntityB', 'cmpLabelA', 'cmpLabelB', 'cmpAnalysis', 'cmpMetric', 'cmpBasis', 'cmpYearA', 'cmpYearB', 'cmpYearC', 'cmpOp', 'cmpMode', 'rankSub', 'yoySub'];
+const PARAMS = ['startYear', 'endYear', 'year', 'metric', 'neighbors', 'view', 'yearA', 'yearB', 'yearMid', 'basis', 'country', 'cmpEntityA', 'cmpEntityB', 'cmpLabelA', 'cmpLabelB', 'cmpAnalysis', 'cmpMetric', 'cmpBasis', 'cmpYearA', 'cmpYearB', 'cmpYearC', 'cmpOp', 'cmpMode', 'rankSub', 'yoySub'];
 
 function readUrlState() {
   const query = new URLSearchParams(window.location.search);
@@ -106,7 +107,6 @@ function defaultFilters() {
     year: null,
     metric: 'nominal_current',
     neighbors: 5,
-    fromYear: '',
     view: viewAtPath(window.location.pathname),
     country: '',
     cmpEntityA: '',
@@ -136,19 +136,6 @@ function YearOptions({ years = [], id, value, onChange, label, allowLatest = fal
       placeholder="Select year…"
       options={options}
       onChange={v=>onChange(v==='latest'?'latest':v===''?'':Number(v))}
-    />
-  );
-}
-
-function YearOrEmpty({ years, id, value, onChange, label, emptyLabel = '—' }) {
-  return (
-    <SearchableSelect
-      id={id}
-      label={label}
-      value={value ?? ''}
-      placeholder={emptyLabel}
-      options={[{ value: '', label: emptyLabel }, ...((years ?? []).map((y) => ({ value: String(y), label: String(y) })))]}
-      onChange={(v) => onChange(v === '' ? '' : Number(v))}
     />
   );
 }
@@ -381,8 +368,12 @@ export default function App() {
   const availabilityMetric=compareView ? resolveMetricKey(filters.cmpMetric) ??
     (legacyCompareFamily?.metricKeys.includes(filters.cmpBasis) ? filters.cmpBasis : legacyCompareFamily?.metricKeys[0]) ?? 'total_current' : selectedMetric;
   const validatedCountry=eligibleCountries.some(row=>row.iso3===String(filters.country??'').toUpperCase())?String(filters.country).toUpperCase():null;
+  const compareAvailabilityBasis = compareView
+    ? compareMethodOptions(availabilityMetric, null, null)
+      .find(method => method.value === filters.cmpBasis)?.requestBasis ?? availabilityMetric
+    : null;
   const availabilityParams=compareView ? {indicator:availabilityMetric,
-    entityA:filters.cmpEntityA|| (validatedCountry?`country:${validatedCountry}`:undefined),entityB:filters.cmpEntityB||undefined,basis:filters.cmpBasis} :
+    entityA:filters.cmpEntityA|| (validatedCountry?`country:${validatedCountry}`:undefined),entityB:filters.cmpEntityB||undefined,basis:compareAvailabilityBasis} :
     {indicator:availabilityMetric,country:validatedCountry||undefined};
   const availabilityEnabled=availableYears.length>0 && !['home','about','methodology','status'].includes(filters.view) &&
     Boolean(validatedCountry || (compareView && filters.cmpEntityA && !String(filters.cmpEntityA).endsWith(':'))) &&
@@ -391,6 +382,8 @@ export default function App() {
   const scopedYears=yearAvailability.data?.years ?? yearsData?.perMetric?.[availabilityMetric] ?? availableYears;
   const countryYears=yearAvailability.data?.countryYears ?? scopedYears;
   const comparisonYears=yearAvailability.data?.commonYears ?? scopedYears;
+  const showNeighbors = (filters.view === 'rank' && rankSub === 'verify') ||
+    (filters.view === 'yoy' && yoySub === 'verify');
 
   // Resolve effective filters against actually-available years.
   const effective = useMemo(() => {
@@ -409,7 +402,6 @@ export default function App() {
     const metric = resolveMetricKey(filters.metric) ?? 'nominal_current';
     const neighborsRaw = Number.parseInt(filters.neighbors, 10);
     const neighbors = Number.isInteger(neighborsRaw) ? Math.max(0, Math.min(50, neighborsRaw)) : 5;
-    const fromYear = filters.fromYear !== '' && filters.fromYear != null ? pick(filters.fromYear, null) : null;
     const view = isViewId(filters.view) ? filters.view : 'home';
     // Rank-movement years default to a decade-like pair when available,
     // otherwise the stored extremes. Never hardcoded to a fixed range.
@@ -509,7 +501,7 @@ export default function App() {
     const cmpYearA = cmpStart;
     const cmpOp = COMPARE_OPERATIONS.some((op) => op.id === filters.cmpOp) ? filters.cmpOp : 'level';
     const cmpMode = filters.cmpMode === 'like_for_like' ? 'like_for_like' : 'observed';
-    return { startYear, endYear, year, latestYear:latestForView, metric, subject, neighbors, fromYear, view, yearA, yearB, yearMid, basis, country, focusName, cmpEntityA, cmpEntityB, cmpLabelA, cmpLabelB, cmpAnalysis, cmpMetric, cmpBasis, cmpYearA, cmpYearB, cmpYearC, cmpOp, cmpMode };
+    return { startYear, endYear, year, latestYear:latestForView, metric, subject, neighbors, view, yearA, yearB, yearMid, basis, country, focusName, cmpEntityA, cmpEntityB, cmpLabelA, cmpLabelB, cmpAnalysis, cmpMetric, cmpBasis, cmpYearA, cmpYearB, cmpYearC, cmpOp, cmpMode };
   }, [filters, availableYears, defaultStart, eligibleCountries, registryVersion,scopedYears,countryYears,comparisonYears,yearAvailability.data,yearAvailability.pending]);
 
   const rankSubs = useMemo(
@@ -560,8 +552,7 @@ export default function App() {
     query.set('endYear', automaticYear(filters.endYear)?'latest':filters.endYear);
     query.set('year', automaticYear(filters.year)?'latest':filters.year);
     query.set('metric', effective.metric);
-    query.set('neighbors', effective.neighbors);
-    if (effective.fromYear != null) query.set('fromYear', effective.fromYear);
+    if (showNeighbors) query.set('neighbors', effective.neighbors);
     query.set('yearA', automaticYear(filters.yearA)?'auto':filters.yearA);
     query.set('yearB', automaticYear(filters.yearB)?'latest':filters.yearB);
     if (effective.yearMid != null) query.set('yearMid', effective.yearMid);
@@ -600,7 +591,7 @@ export default function App() {
     lastUrlRef.current = next;
     lastNavRef.current = nav;
     lastCountryRef.current = effective.country;
-  }, [effective, filters.cmpYearA, filters.cmpYearB, filters.countrySource, filters.year, filters.yearA, filters.yearB, filters.endYear, rankSub, yoySub]);
+  }, [effective, filters.cmpYearA, filters.cmpYearB, filters.countrySource, filters.year, filters.yearA, filters.yearB, filters.endYear, rankSub, yoySub, showNeighbors]);
 
   const setFilter = useCallback((key, value) => {
     setFilters((prev) => ({ ...prev, [key]: value }));
@@ -777,8 +768,8 @@ export default function App() {
               country={effective.country}
               focusName={effective.focusName}
               year={effective.year}
-              yearA={effective.yearA}
-              yearB={effective.yearB}
+              yearA={view === 'data' ? effective.startYear : effective.yearA}
+              yearB={view === 'data' ? effective.endYear : effective.yearB}
             />
           </div>
           <div className="header-actions">
@@ -823,18 +814,18 @@ export default function App() {
           only the rendering — the shared filter state stays intact for the
           views that use it. Loading/error notices still render everywhere.
         */}
-        {view !== 'status' && (yearsLoading || yearsError) && !availableYears.length ? (
-          <div className="filterbar filterbar-compact" role="region" aria-label="Data service status">
+        {view !== 'status' && yearsLoading && !availableYears.length ? (
+          <div className="data-service-status" role="region" aria-label="Data service status">
             {yearsLoading && yearsElapsed < CONNECTION_HINT_SECONDS ? (
               <BootstrapWarmup />
             ) : null}
             {yearsLoading && yearsElapsed >= CONNECTION_HINT_SECONDS ? (
               <BootstrapStillConnecting onRetry={retryBootstrap} />
             ) : null}
-            {!yearsLoading && yearsError ? (
-              <BootstrapError message={yearsError.message} onRetry={retryBootstrap} />
-            ) : null}
           </div>
+        ) : null}
+        {view !== 'status' && !yearsLoading && yearsError && !availableYears.length ? (
+          <BootstrapError message={yearsError.message} onRetry={retryBootstrap} />
         ) : null}
         {filtersReady && view !== 'movement' && view !== 'status' && view !== 'compare' && view !== 'home' && view !== 'methodology' && view !== 'about' ? (
           <div className="filterbar filterbar-compact" role="region" aria-label="Global filters">
@@ -858,7 +849,7 @@ export default function App() {
                 value={effective.country}
                 onChange={(v) => setCountry(v)}
               />
-              <YearOptions years={view==='overview'?countryYears:scopedYears} id="f-year" label="Year" allowLatest latestYear={yearAvailability.pending?null:effective.latestYear} automatic={automaticYear(filters.year)} value={effective.year} onChange={(v) => setFilter('year', v)} />
+              {view !== 'data' ? <YearOptions years={view==='overview'?countryYears:scopedYears} id="f-year" label="Year" allowLatest latestYear={yearAvailability.pending?null:effective.latestYear} automatic={automaticYear(filters.year)} value={effective.year} onChange={(v) => setFilter('year', v)} /> : null}
               <SearchableSelect
                 id="f-subject"
                 label="Analysis"
@@ -879,7 +870,7 @@ export default function App() {
                 onChange={(v) => setFilter('metric', v)}
                 subject={effective.subject}
               />
-              <Field label="Neighbors" htmlFor="f-neighbors">
+              {showNeighbors ? <Field label="Neighbors" htmlFor="f-neighbors">
                 <input
                   id="f-neighbors"
                   type="number"
@@ -888,8 +879,7 @@ export default function App() {
                   value={effective.neighbors}
                   onChange={(e) => setFilter('neighbors', e.target.value)}
                 />
-              </Field>
-              <YearOrEmpty years={availableYears} id="f-from" label="Compare from" value={effective.fromYear ?? ''} onChange={(v) => setFilter('fromYear', v)} />
+              </Field> : null}
             </form>
           </div>
         ) : null}
@@ -931,12 +921,12 @@ export default function App() {
           ) : null}
           {researchReady && effective.country && view === 'overview' ? (
             <>
-              <Overview year={effective.year} subject={effective.subject} metricKey={effective.metric} country={effective.country} focusName={effective.focusName} availableYears={countryYears} metricYears={{...yearsData?.perMetric,[effective.metric]:countryYears}} yearDomain={yearAvailability.data?.yearDomain} onCompareEntities={openCompareWith} />
+              <Overview year={effective.year} referenceYear={automaticYear(filters.year) ? null : effective.year} subject={effective.subject} metricKey={effective.metric} country={effective.country} focusName={effective.focusName} availableYears={countryYears} metricYears={{...yearsData?.perMetric,[effective.metric]:countryYears}} yearDomain={yearAvailability.data?.yearDomain} onCompareEntities={openCompareWith} />
               <YearComparison year={effective.year} subject={effective.subject} country={effective.country} />
             </>
           ) : null}
           {researchReady && effective.country && view === 'data' ? (
-            <YearlyTable startYear={effective.startYear} endYear={effective.endYear} subject={effective.subject} country={effective.country} focusName={effective.focusName} />
+            <YearlyTable startYear={effective.startYear} endYear={effective.endYear} metricKey={effective.metric} subject={effective.subject} country={effective.country} focusName={effective.focusName} />
           ) : null}
           {researchReady && effective.country && view === 'rank' ? (
             <div role="tabpanel" id="panel-rank" aria-labelledby="tab-rank">
@@ -1009,7 +999,7 @@ export default function App() {
             />
           ) : null}
           {researchReady && effective.country && view === 'coverage' ? (
-            <Coverage year={effective.year} metricKey={effective.metric} fromYear={effective.fromYear} toYear={effective.year} subject={effective.subject} country={effective.country} focusName={effective.focusName} />
+            <Coverage year={effective.year} metricKey={effective.metric} subject={effective.subject} country={effective.country} focusName={effective.focusName} />
           ) : null}
           {researchReady && effective.country && view === 'audit' ? (
             <AuditSource year={effective.year} metricKey={effective.metric} subject={effective.subject} country={effective.country} focusName={effective.focusName} />

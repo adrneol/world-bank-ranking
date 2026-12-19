@@ -10,6 +10,7 @@
  */
 
 import { FOCUS_COUNTRY, METRICS } from '../config.js';
+import { projectAnnualUniverse, projectPeriodUniverse, rowsAtYear } from '../domain/universe.js';
 import {
   countCountryGroupsByColumn,
   getEligibleObservationsForYears,
@@ -311,12 +312,12 @@ export async function buildTradeMovement(db, options = {}) {
 
   if (isAnnualBasis(basisId)) {
     const years = hasMid ? [S, M, E] : [S, E];
-    // Phase 7D: endpoint years only (annual panels consume has/get per
-    // endpoint alone; identical row multiset and order to the filtered range).
-    const rows = await getEligibleObservationsForYears(db, indicator.id, years);
+    const annual = options.annual && E - S < 100;
+    const rows = annual ? await getEligibleObservationsRange(db, indicator.id, S, E)
+      : await getEligibleObservationsForYears(db, indicator.id, years);
     const byIsoYear = indexByIsoYear(rows);
     const nameMap = new Map(rows.map((r) => [String(r.iso3).toUpperCase(), r.name]));
-    const grouped = applyGroup([...byIsoYear.keys()]);
+    const grouped = annual ? applyGroup([...new Set(rows.filter(row => years.includes(row.year)).map(row => row.iso3))]) : applyGroup([...byIsoYear.keys()]);
     const observed = years.map((y) => {
       const vals = grouped
         .filter((iso) => (byIsoYear.get(iso) ?? new Map()).has(y))
@@ -328,7 +329,13 @@ export async function buildTradeMovement(db, options = {}) {
       const vals = lflIsos.map((iso) => ({ iso3: iso, name: nameMap.get(iso) ?? null, value: byIsoYear.get(iso).get(y) }));
       return { ...buildTradeAnnualResult({ values: vals, focusIso3, basisId, year: y, metric }), universe: 'like-for-like' };
     });
-    return { ...base, available: true, reason: null, kind: 'annual', observed, likeForLike, descriptive: null, verification: { passed: true, checks: [{ check: 'basis_formula_unchanged_across_universes', passed: true }] } };
+    return { ...base, available: true, reason: null, kind: 'annual', observed, likeForLike,
+      ...(annual ? { annualSeries: projectAnnualUniverse({
+        start: S, end: E, observed, likeForLike, common: lflIsos, focusIso3,
+        valuesAt: year => rowsAtYear(byIsoYear, applyGroup([...byIsoYear.keys()]), year),
+        benchmark: tradeLeaveOneOut,
+      }) } : {}),
+      descriptive: null, verification: { passed: true, checks: [{ check: 'basis_formula_unchanged_across_universes', passed: true }] } };
   }
 
   const periods = hasMid
@@ -405,6 +412,13 @@ export async function buildTradeMovement(db, options = {}) {
     kind: 'period',
     observed,
     likeForLike,
+    ...(options.annual && E - S < 100 ? { annualSeries: projectPeriodUniverse({
+      start: S, end: E,
+      boundary: isCagrBasis(basisId) ? 'endpoints' : 'inclusive',
+      valuesAt: year => computeTradePeriodValues({ basisId, byIsoYear, candidateIsos: groupedIsos, startYear: S, endYear: year, metric }).values,
+      benchmark: tradeLeaveOneOut,
+      observed, likeForLike, common: lflCandidate, focusIso3,
+    }) } : {}),
     likeForLikeUniverseSize: lflCandidate.length,
     descriptive,
     verification: { passed: true, checks: [{ check: 'basis_formula_unchanged_across_universes', passed: true }] },

@@ -18,9 +18,8 @@ export function BootstrapStillConnecting({ onRetry }) {
 }
 
 export function BootstrapError({ message, onRetry }) {
-  return <div className="status status-error" role="alert">
-    <strong>Unable to connect</strong>
-    <p>{message}</p>
+  return <div className="status status-error bootstrap-error" role="alert">
+    <p><strong>Unable to connect</strong> <span>{message}</span></p>
     <button type="button" className="btn btn-secondary" onClick={onRetry}>Retry connection</button>
   </div>;
 }

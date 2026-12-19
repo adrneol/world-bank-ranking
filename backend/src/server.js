@@ -47,6 +47,7 @@ import {
   getDatasetState,
   getEligibleObservations,
   getIndicatorByMetricKey,
+  getCountryObservationsRange,
   getMaxWbLastUpdated,
   getObservation,
   refreshLockStatus,
@@ -64,12 +65,14 @@ import { describeMeasure, describeMetric } from './domain/format.js';
 import { buildLevelComparisonResponse, COMPARISON_ERROR_CODES } from './services/comparisonService.js';
 import { buildCompareResponse, buildGroupEvaluation } from './services/entityCompare.js';
 import { persistVerifiedGeneration, startMaintenance } from './services/maintenance.js';
+import { createRefreshTargets } from './services/refreshTargets.js';
 import { buildAvailability } from './services/availability.js';
 import { calendarYear } from './domain/calendar.js';
 import { buildGrowthComparisonResponse } from './services/growthComparisonService.js';
 import { buildCoveragePanel, buildYoyCoveragePanel, explainTotalChange } from './services/coverageService.js';
 import { buildFullRanking } from './services/fullRanking.js';
-import { buildFocusHistory } from './services/focusHistory.js';
+import { buildFocusHistory, supportsHistoryGrowth } from './services/focusHistory.js';
+import { computeTransform, TRANSFORMS } from './domain/transforms.js';
 import { buildIndiaYearlyRows } from './services/indiaYearly.js';
 import { runIntegrityChecks } from './services/integrity.js';
 import {
@@ -112,7 +115,7 @@ import {
   getRefreshRetryState,
   isRefreshInProgress,
   maybeAutoRefresh,
-  recoverRefreshLock,
+  recoverAbandonedRefreshLock,
   refreshData,
 } from './wb/ingest.js';
 
@@ -204,6 +207,7 @@ export function setActiveTarget(shared, { handle = null, provider, isFallback, i
     shared.provider = record.provider;
     shared.isFallback = record.isFallback;
     shared.isDegraded = record.isDegraded;
+    shared.refreshSync?.remember?.(shared.current, record.provider);
   }
   activeDbInfo = { ...defaultActiveDbInfo(), ...record };
   return record;
@@ -1061,10 +1065,13 @@ export function createApp({ db = null, autoRefresh = null, shared = null } = {})
             if (shared?.isFallback) {
               maybeRecoverPrimary(shared, {
                 onWarn: (w) => console.warn(`Primary recovery: ${w.message}`),
+                reconcile: !shared.refreshSync?.pending,
                 ...(shared.recoveryPolicy ?? {}),
               }).catch(() => {});
             }
             const decision = await maybeAutoRefresh(handle(), {
+              sync: shared?.refreshSync,
+              recoverExpired: Boolean(shared?.refreshSync), localTarget: shared?.provider === 'sqlite',
               onWarn: (w) => console.warn(`Auto-refresh: ${w.message}`),
               // Phase 8K: a background attempt dying transport-class means the
               // database itself may be gone (route handlers that swallow DB
@@ -1216,6 +1223,7 @@ export function createApp({ db = null, autoRefresh = null, shared = null } = {})
     const data = await buildFocusHistory(handle(), {
       startYear: Number(startYear), endYear: Number(endYear),
       country: parseCountry(country), series: series.split(','),
+      includeGrowth: req.query.growth === '1',
     });
     res.setHeader('Cache-Control', 'no-store');
     res.json(data);
@@ -1306,24 +1314,38 @@ export function createApp({ db = null, autoRefresh = null, shared = null } = {})
         COMPARISON_ERROR_CODES.INVALID_MODE,
       );
     }
-    const result =
-      mode === 'yoy'
-        ? await buildGrowthComparisonResponse(handle(), {
-            metricKey,
-            yearA,
-            yearB,
-            ...(yearMid !== undefined ? { yearMid } : {}),
-            focusIso3: await parseFocusCountry(handle(), req.query.country),
-            detail,
-          })
-        : await buildLevelComparisonResponse(handle(), {
-            metricKey,
-            yearA,
-            yearB,
-            ...(yearMid !== undefined ? { yearMid } : {}),
-            focusIso3: await parseFocusCountry(handle(), req.query.country),
-            detail,
+    const h = handle();
+    const focusIso3 = await parseFocusCountry(h, req.query.country);
+    const annual = req.query.annual === '1';
+    const options = { metricKey, yearA, yearB, yearMid, focusIso3, detail, annual };
+    const buildComparison = mode === 'yoy' ? buildGrowthComparisonResponse : buildLevelComparisonResponse;
+    let result;
+    if (annual && Math.abs(yearB - yearA) < 100) {
+      const tx = await h.transaction('read');
+      try {
+        result = await buildComparison(tx, options);
+        if (mode === 'level' && result.comparison?.available) {
+          const indicator = await getIndicatorByMetricKey(tx, metricKey);
+          const rows = await getCountryObservationsRange(tx, indicator.id, focusIso3,
+            Math.min(yearA, yearB), Math.max(yearA, yearB));
+          result.annualLevels = rows.map(({ year, value }) => ({ year, value }));
+          const values = new Map(rows.map(({ year, value }) => [year, value]));
+          const metric = METRICS[metricKey];
+          const transform = metric.observationType === 'RATE' || metric.observationType === 'RATIO'
+            ? TRANSFORMS.PERCENTAGE_POINT_CHANGE : metric.observationType === 'INDEX'
+              ? TRANSFORMS.INDEX_POINT_CHANGE : TRANSFORMS.ABSOLUTE_CHANGE;
+          const periods = yearMid == null ? [[yearA, yearB]] : [[yearA, yearMid], [yearMid, yearB], [yearA, yearB]];
+          result.levelChanges = periods.map(([start, end]) => {
+            const change = computeTransform(metric, transform, { a: values.get(start), b: values.get(end) });
+            return { start, end, value: change.computable ? change.value : null, unit: change.unit };
           });
+        }
+      } finally {
+        tx.close();
+      }
+    } else {
+      result = await buildComparison(h, options);
+    }
     res.json({ ...result, methodology: methodologyBlock() });
   }));
 
@@ -1502,6 +1524,7 @@ export function createApp({ db = null, autoRefresh = null, shared = null } = {})
     try {
       const result = await buildPricesMovement(handle(), {
         metricKey,
+        annual: req.query.annual === '1',
         ...(basis !== undefined ? { basis } : {}),
         yearA,
         yearB,
@@ -1563,6 +1586,7 @@ export function createApp({ db = null, autoRefresh = null, shared = null } = {})
     try {
       const result = await buildTradeMovement(handle(), {
         metricKey,
+        annual: req.query.annual === '1',
         ...(basis !== undefined ? { basis } : {}),
         yearA,
         yearB,
@@ -1624,6 +1648,7 @@ export function createApp({ db = null, autoRefresh = null, shared = null } = {})
     try {
       const result = await buildCapitalMovement(handle(), {
         metricKey,
+        annual: req.query.annual === '1',
         ...(basis !== undefined ? { basis } : {}),
         yearA,
         yearB,
@@ -1685,6 +1710,7 @@ export function createApp({ db = null, autoRefresh = null, shared = null } = {})
     try {
       const result = await buildFxMovement(handle(), {
         metricKey,
+        annual: req.query.annual === '1',
         ...(basis !== undefined ? { basis } : {}),
         yearA,
         yearB,
@@ -1743,14 +1769,18 @@ export function createApp({ db = null, autoRefresh = null, shared = null } = {})
     }
     const groupType = req.query.groupType ?? req.query.group_type ?? null;
     const groupValue = req.query.group ?? req.query.groupValue ?? req.query.group_value ?? null;
+    const annual = req.query.annual === '1';
+    const h = handle();
+    const tx = annual ? await h.transaction('read') : null;
     try {
-      const result = await buildExternalMovement(handle(), {
+      const result = await buildExternalMovement(tx ?? h, {
         metricKey,
+        annual,
         ...(basis !== undefined ? { basis } : {}),
         yearA,
         yearB,
         ...(yearMid !== undefined ? { yearMid } : {}),
-        focusIso3: await parseFocusCountry(handle(), req.query.country),
+        focusIso3: await parseFocusCountry(tx ?? h, req.query.country),
         ...(groupType || groupValue ? { group: { type: groupType ? String(groupType) : null, value: groupValue ? String(groupValue) : 'All' } } : {}),
       });
       res.json({ ...result, methodology: methodologyBlock() });
@@ -1759,6 +1789,8 @@ export function createApp({ db = null, autoRefresh = null, shared = null } = {})
         throw httpError(e.httpStatus ?? 400, e.message, e.code);
       }
       throw e;
+    } finally {
+      tx?.close();
     }
   }));
 
@@ -1807,6 +1839,7 @@ export function createApp({ db = null, autoRefresh = null, shared = null } = {})
     try {
       const result = await buildPopulationMovement(handle(), {
         metricKey,
+        annual: req.query.annual === '1',
         ...(basis !== undefined ? { basis } : {}),
         yearA,
         yearB,
@@ -2008,6 +2041,7 @@ export function createApp({ db = null, autoRefresh = null, shared = null } = {})
       lifecycle: 'PRODUCTION',
       productionEnabled: true,
       ingested: isIngested(key),
+      historyGrowth: supportsHistoryGrowth(getDefinedMetric(key)),
       // Additive Prices basis catalog (does not alter frozen fields above).
       ...(isPricesMetric(key) ? { pricesBases: basesForMetric(key).map((b) => ({ ...PRICES_BASIS_INFO_REF[b] })) } : {}),
       // Additive Trade basis catalog (does not alter frozen fields above).
@@ -2160,6 +2194,8 @@ export function createApp({ db = null, autoRefresh = null, shared = null } = {})
         const summary = parseProgressSummary(run?.progress_summary);
         return {
           ...run,
+          ...(run.status === 'partial' || run.status === 'failed' ? { rows_upserted: 0,
+            planned_rows_upserted: summary?.timing?.plannedRowsUpserted ?? run.rows_upserted ?? 0 } : {}),
           duration_ms: durationMsOf(run),
           summary_counts: summary?.counts ?? null,
         };
@@ -2179,7 +2215,7 @@ export function createApp({ db = null, autoRefresh = null, shared = null } = {})
         durationMs: durationMsOf(persistedRefresh),
         error: persistedRefresh.error_message ?? null,
         rowsRetrieved: persistedRefresh.rows_retrieved ?? null,
-        rowsUpserted: persistedRefresh.rows_upserted ?? null,
+        rowsUpserted: persistedRefresh.status === 'success' ? persistedRefresh.rows_upserted ?? null : 0,
         rowsSkippedUnchanged: persistedRefresh.rows_skipped_unchanged ?? null,
         summary: summary ?? null,
       };
@@ -2196,7 +2232,7 @@ export function createApp({ db = null, autoRefresh = null, shared = null } = {})
     const refreshOutcome = outcomeCounts
       ? {
           checked: Math.max(0, (outcomeCounts.total ?? 0) - (outcomeCounts.notAttempted ?? 0)),
-          updated: outcomeCounts.updated ?? 0,
+          updated: persistedRefresh.status === 'success' ? outcomeCounts.updated ?? 0 : 0,
           unchanged: outcomeCounts.unchanged ?? 0,
           failed: outcomeCounts.failed ?? 0,
           notAttempted: outcomeCounts.notAttempted ?? 0,
@@ -2205,6 +2241,9 @@ export function createApp({ db = null, autoRefresh = null, shared = null } = {})
       : null;
     res.json({
       ...cache,
+      lastRun: cache.lastRun && ['partial','failed'].includes(cache.lastRun.status)
+        ? { ...cache.lastRun, planned_rows_upserted: parseProgressSummary(cache.lastRun.progress_summary)?.timing?.plannedRowsUpserted ?? cache.lastRun.rows_upserted ?? 0, rows_upserted: 0 }
+        : cache.lastRun,
       observations: capturedState?.observationCount??cache.observations,
       empty: capturedState ? capturedState.observationCount===0:cache.empty,
       capabilities: { publicReadApiEnabled: config.publicReadApiEnabled },
@@ -2225,8 +2264,8 @@ export function createApp({ db = null, autoRefresh = null, shared = null } = {})
       // untouched, so this timestamp keeps meaning "the stored data changed",
       // not "anything at all was written". Null when nothing is stored yet.
       lastDataChangeAt: capturedState ? capturedState.maxFetchedAt : fingerprint?.maxFetchedAt ?? null,
-      inProgress: isRefreshInProgress(),
-      progress: getIngestProgress(),
+      inProgress: isRefreshInProgress() && (!getIngestProgress()?.databaseTarget || getIngestProgress().databaseTarget === target.provider),
+      progress: (!getIngestProgress()?.databaseTarget || getIngestProgress().databaseTarget === target.provider) ? getIngestProgress() : null,
       // Phase 8E: persisted last completed refresh (survives remount/reload;
       // live `progress` above remains the in-memory ledger during a run).
       lastRefresh,
@@ -2305,6 +2344,7 @@ export function createApp({ db = null, autoRefresh = null, shared = null } = {})
         ...(indicators ? { indicators } : {}),
         trigger: 'manual',
         db: handle(),
+        sync: shared?.refreshSync,
       });
       res.json({ ...summary, methodology: methodologyBlock() });
     } catch (error) {
@@ -2499,7 +2539,7 @@ async function boot() {
   const target = describeDbTarget();
   if (process.env.NODE_ENV === 'production' && target.mode !== 'turso') {
     console.warn(
-      'Production is using the local SQLite file (no TURSO_DATABASE_URL): data will not survive ephemeral restarts. Configure Turso for persistent production storage.',
+      'Production is serving SQLite. Verify the declared writable persistent storage; ephemeral restart survival cannot be assumed.',
     );
   }
   // Phase 8L: terminal state machine uses logical names only — never hosts,
@@ -2526,6 +2566,10 @@ async function boot() {
     isDegraded: false,
     isProduction: process.env.NODE_ENV === 'production',
   };
+  shared.refreshSync = createRefreshTargets(shared);
+  if (shared.refreshSync.targets.sqlite?.reason === 'SQLITE_PERSISTENCE_UNVERIFIED') {
+    console.warn('SQLite synchronization and fallback require a declared persistent writable database directory.');
+  }
   const app = createApp({ shared });
   const server = app.listen(config.port, () => {
     console.log(`World Bank India GDP ranking backend listening on port ${config.port}`);
@@ -2619,8 +2663,8 @@ async function boot() {
   try {
     const state = await getRefreshLockState(db);
     if (state?.locked) {
-      const recovered = await recoverRefreshLock(db, 'server boot recovery');
-      console.log(`Recovered stale refresh lock (holder: ${recovered?.previous?.holder ?? 'unknown'}).`);
+      const recovered = await recoverAbandonedRefreshLock(db, { local: shared.provider === 'sqlite', reason: 'server boot recovery' });
+      if (!recovered.skipped) console.log('Recovered an abandoned refresh lock.');
     }
   } catch (error) {
     console.warn(`Refresh-lock recovery skipped: ${error.message}`);
@@ -2649,7 +2693,7 @@ async function boot() {
     } else if ((datasetState ? datasetState.observationCount : await countObservations(db)) === 0) {
       if (config.autoIngestOnEmpty) {
         console.log('Database is empty; ingesting World Bank data in the background...');
-        ensureDataPresent(db, { trigger: 'boot' }).then(
+        ensureDataPresent(db, { trigger: 'boot', sync: shared.refreshSync }).then(
           () => console.log('Startup ingestion complete.'),
           (error) => console.error(`Startup ingestion failed: ${error.message}`),
         );
@@ -2681,11 +2725,14 @@ async function boot() {
         }
       }
       const cache = await getCacheStatus(db);
-      if (cache.refreshDue) {
+      if (cache.refreshDue || shared.refreshSync.configured.size > 1) {
         // Stale cache at boot: refresh in the background while serving.
         // maybeAutoRefresh() re-checks all guards (freshness, locks,
         // post-failure cooldown), so this is safe to attempt unconditionally.
         const decision = await maybeAutoRefresh(db, {
+          sync: shared.refreshSync,
+          checkReplica: true,
+          recoverExpired: true, localTarget: shared.provider === 'sqlite',
           onWarn: (w) => console.warn(`Auto-refresh: ${w.message}`),
           // Phase 8K: same background-death failover as the TTL middleware.
           onTransportFailure: (failure) => {
@@ -2695,9 +2742,9 @@ async function boot() {
             }).catch(() => {});
           },
         });
-        if (decision.triggered) {
+        if (decision.triggered && cache.refreshDue) {
           console.log(`Cache is stale (last success: ${cache.lastSuccessAt ?? 'never'}); automatic refresh started in the background.`);
-        } else {
+        } else if (cache.refreshDue) {
           console.log(`Cache is stale (last success: ${cache.lastSuccessAt ?? 'never'}); automatic refresh not started (${decision.reason}). POST /api/data/refresh to refresh manually.`);
         }
       }
@@ -2705,6 +2752,20 @@ async function boot() {
   } catch (error) {
     console.error(`Startup data check failed: ${error.message}`);
   }
+
+  // The server clock owns TTL checks even when every local UI request uses
+  // signed, passive ingress. Start it before optional integrity reporting.
+  const stopMaintenance = config.autoRefreshOnStale ? startMaintenance(async () => {
+    if (!getServiceReadiness().ready || shared.isDegraded) return;
+    if (shared.isFallback) await maybeRecoverPrimary(shared, {
+      reconcile: !shared.refreshSync.pending, onWarn: w => console.warn(`Primary recovery: ${w.message}`),
+    });
+    await maybeAutoRefresh(shared.current ?? db, { onWarn: w => console.warn(`Auto-refresh: ${w.message}`),
+      sync: shared.refreshSync, checkReplica: true, recoverExpired: true, localTarget: shared.provider === 'sqlite',
+      onTransportFailure: cause => maybeFailoverToFallback(shared, { cause }).catch(() => {}) });
+    if (!isRefreshInProgress()) await persistVerifiedGeneration(shared.current ?? db);
+  }, { onError: () => console.warn('Scheduled maintenance unavailable; serving the last valid dataset.') }) : () => {};
+  server.once('close', () => { stopMaintenance(); shared.refreshSync.close().catch(() => {}); });
 
   // Integrity report at boot (warn-only; the API exposes the full report).
   // Phase 7B: the cheap + run/metadata battery only (small tables, short
@@ -2734,16 +2795,6 @@ async function boot() {
     console.warn(`Integrity checks skipped: ${error.message}`);
   }
 
-  // Passive UI/public requests cannot drive freshness. Keep one owned cadence
-  // after bootstrap, alongside existing refresh locks and bounded retry policy.
-  const stopMaintenance = config.autoRefreshOnStale ? startMaintenance(async () => {
-    if (!getServiceReadiness().ready || shared.isDegraded) return;
-    if (shared.isFallback) await maybeRecoverPrimary(shared, { onWarn: w => console.warn(`Primary recovery: ${w.message}`) });
-    await maybeAutoRefresh(shared.current ?? db, { onWarn: w => console.warn(`Auto-refresh: ${w.message}`),
-      onTransportFailure: cause => maybeFailoverToFallback(shared, { cause }).catch(() => {}) });
-    if (!isRefreshInProgress()) await persistVerifiedGeneration(shared.current ?? db);
-  }, { onError: () => console.warn('Scheduled maintenance unavailable; serving the last valid dataset.') }) : () => {};
-  server.once('close', stopMaintenance);
   const shutdown = () => {
     stopMaintenance();
     console.log('Shutting down...');

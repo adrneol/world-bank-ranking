@@ -1,0 +1,307 @@
+/** Dual-store publication uses the same libSQL client/repository contract on
+ * two separate disposable files and controlled WDI HTTP responses. No live
+ * Turso credentials, developer cache or source requests are used. */
+import './isolation.js';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { startStubWorldBank, useStubBaseUrl } from './helpers/stubWorldBank.js';
+
+process.env.WB_RETRY_BASE_MS = '10';
+process.env.INGEST_START_YEAR = '2024';
+process.env.INGEST_END_YEAR = '2025';
+process.env.WB_REFRESH_RETRY_DISABLED = '1';
+process.env.WB_REFRESH_TRANSPORT_RETRY_DELAYS_MS = '10,20';
+let stub, transform;
+let ingest, repository, createMemoryDb;
+const request = { startYear: 2024, endYear: 2025, indicators: ['nominal_current'] };
+
+test.before(async () => {
+  stub = await startStubWorldBank({ seriesRowsFor: (key, rows) => transform ? transform(key, rows) : rows });
+  useStubBaseUrl(stub.baseUrl);
+  ingest = await import('../src/wb/ingest.js');
+  repository = await import('../src/db/repository.js');
+  ({ createMemoryDb } = await import('../src/db/index.js'));
+});
+test.after(async () => { await stub.close(); });
+
+async function pair() {
+  const sqlite = await createMemoryDb();
+  const turso = await createMemoryDb();
+  const stores = { sqlite, turso };
+  const unavailable = new Set();
+  const sync = ingest.createRefreshSynchronization({
+    identify: db => db === sqlite ? 'sqlite' : 'turso',
+    open: async id => {
+      if (unavailable.has(id)) throw new Error('Simulated target outage');
+      return { db: stores[id], close() {} };
+    },
+  });
+  return { sqlite, turso, sync, unavailable, async close() {
+    await ingest.closeRefreshSynchronization(sync);
+    sqlite.close(); turso.close(); transform = null;
+  } };
+}
+async function values(db) {
+  return (await db.execute(`SELECT i.metric_key,o.country_id,o.year,o.value,o.value_raw,o.wb_last_updated
+    FROM observations o JOIN indicators i ON i.id=o.indicator_id ORDER BY i.metric_key,o.country_id,o.year`)).rows
+    .map(row => [row.metric_key,row.country_id,row.year,row.value,row.value_raw,row.wb_last_updated]);
+}
+async function waitIdle() {
+  const deadline = Date.now() + 20000;
+  while (ingest.isRefreshInProgress()) {
+    assert.ok(Date.now() < deadline, 'refresh must finish');
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+}
+async function runCount(db) { return Number((await db.execute('SELECT COUNT(*) AS n FROM fetch_runs')).rows[0].n); }
+async function backdate(db) {
+  await db.execute({ sql: "UPDATE fetch_runs SET completed_at=? WHERE status='success'", args: [new Date(Date.now()-48*3600000).toISOString()] });
+}
+
+test('SQLite serving mode acquires once and commits each store separately', async () => {
+  const fixture = await pair();
+  const reference = await createMemoryDb();
+  try {
+    stub.reset();
+    await ingest.refreshData({ ...request, db: reference });
+    const oneSource = stub.requestCount();
+    stub.reset();
+    const started = performance.now();
+    const result = await ingest.refreshData({ ...request, db: fixture.sqlite, sync: fixture.sync });
+    const durationMs = performance.now()-started;
+    assert.equal(stub.requestCount(), oneSource, 'one complete upstream acquisition');
+    assert.equal(result.synchronization.sourceRequests, oneSource);
+    assert.equal(result.status, 'success');
+    assert.deepEqual(await values(fixture.sqlite), await values(fixture.turso));
+    assert.deepEqual(await values(fixture.sqlite), await values(reference));
+    assert.ok((await ingest.getCacheStatus(fixture.sqlite)).fresh);
+    assert.ok((await ingest.getCacheStatus(fixture.turso)).fresh);
+    assert.equal(fixture.sync.targets.turso.sourceRequests, 0);
+    assert.equal(await runCount(fixture.sqlite), 1);
+    assert.equal(await runCount(fixture.turso), 1);
+    const { createApp } = await import('../src/server.js');
+    const app = createApp({ shared: { current: fixture.sqlite, provider: 'sqlite', refreshSync: fixture.sync }, autoRefresh: false });
+    const server = await new Promise(resolve => { const instance = app.listen(0,'127.0.0.1',()=>resolve(instance)); });
+    try {
+      const status = await (await fetch(`http://127.0.0.1:${server.address().port}/api/data-status?readOnly=1`)).json();
+      assert.equal(status.database.provider,'sqlite');
+      assert.equal(status.synchronization,undefined,'public status excludes internal synchronization details');
+      const diagnostics=ingest.getSynchronizationStatus(fixture.sync);
+      assert.equal(diagnostics.targets.find(target=>target.id==='turso').lastSuccessAt,(await ingest.getCacheStatus(fixture.turso)).lastSuccessAt);
+      assert.equal(diagnostics.targets.find(target=>target.id==='sqlite').lastSuccessAt,status.lastSuccessAt);
+    } finally { await new Promise(resolve=>server.close(resolve)); }
+    stub.reset();
+    assert.equal((await ingest.maybeAutoRefresh(fixture.sqlite,{sync:fixture.sync,checkReplica:true})).triggered,false);
+    assert.equal(stub.requestCount(),0);
+    console.log(JSON.stringify({ scenario: 'dual seed', sourceRequests: oneSource, durationMs,
+      sqliteRows: result.rowsUpserted, tursoRows: fixture.sync.targets.turso.rowsUpserted }));
+  } finally { reference.close(); await fixture.close(); }
+});
+
+test('a failed active publish does not stop a healthy peer and only the failed target resumes', async () => {
+  const f=await pair();
+  try {
+    stub.reset(); await ingest.refreshData({...request,db:f.sqlite,sync:f.sync});
+    await backdate(f.sqlite);
+    const oldRows=await values(f.sqlite);
+    const transaction=f.sqlite.transaction.bind(f.sqlite);
+    f.sqlite.transaction=async (...args)=>{
+      const tx=await transaction(...args);
+      const batch=tx.batch.bind(tx);
+      tx.batch=async statements=>{
+        if(statements.some(statement=>String(statement.sql).includes('INSERT INTO observations'))) throw new Error('Simulated active write failure');
+        return batch(statements);
+      };
+      return tx;
+    };
+    transform=(key,rows)=>key!=='nominal_current'?rows:rows.map(row=>row.countryiso3code==='IND'&&Number(row.date)===2025&&row.value!=null?{...row,value:Number(row.value)+17}:row);
+    await assert.rejects(ingest.refreshData({...request,db:f.sqlite,sync:f.sync}),/active write failure/);
+    assert.deepEqual(await values(f.sqlite),oldRows);
+    assert.notDeepEqual(await values(f.turso),oldRows);
+    assert.ok(f.sync.pending?.source?.complete);
+    f.sqlite.transaction=transaction;
+    f.sync.pending.dueAt=0;stub.reset();
+    await ingest.maybeAutoRefresh(f.sqlite,{sync:f.sync,checkReplica:true,ignoreCooldown:true});
+    await waitIdle();
+    assert.equal(stub.requestCount(),0);
+    assert.deepEqual(await values(f.sqlite),await values(f.turso));
+    assert.equal(await runCount(f.turso),2);
+  } finally { await f.close(); }
+});
+
+test('partial acquisition has zero committed observation writes on both stores', async () => {
+  const f=await pair();
+  const options={...request,indicators:['nominal_current','total_current']};
+  try {
+    stub.reset(); await ingest.refreshData({...options,db:f.sqlite,sync:f.sync});
+    const before=await values(f.sqlite);
+    const old=(await ingest.getCacheStatus(f.sqlite)).lastSuccessAt;
+    transform=(key,rows)=>key!=='nominal_current'?rows:rows.map(row=>row.countryiso3code==='IND'&&Number(row.date)===2025&&row.value!=null?{...row,value:Number(row.value)+21}:row);
+    stub.reset(); stub.failNextMatching({substring:'/country/all/indicator/NY.GDP.MKTP.CD',status:500,times:100});
+    const result=await ingest.refreshData({...options,db:f.sqlite,sync:f.sync});
+    assert.equal(result.status,'partial');
+    assert.equal(result.rowsUpserted,0);
+    assert.equal((await repository.getLatestFetchRun(f.sqlite,{status:null})).rows_upserted,0);
+    assert.equal((await repository.getLatestFetchRun(f.turso,{status:null})).rows_upserted,0);
+    assert.equal((await ingest.getCacheStatus(f.sqlite)).lastSuccessAt,old);
+    assert.deepEqual(await values(f.sqlite),before);
+    assert.deepEqual(await values(f.turso),before);
+    assert.equal(f.sync.pending?.source,null,'an incomplete candidate cannot be retained for publication');
+    assert.equal(stub.requestsFor('/country/all/indicator/NY.GDP.PCAP.CD'),1);
+  } finally { stub.reset(); await f.close(); }
+});
+
+test('switching active mode checks both stores with zero redundant observation writes', async () => {
+  const f = await pair();
+  try {
+    stub.reset(); await ingest.refreshData({ ...request, db:f.sqlite, sync:f.sync });
+    const sourceRequests = stub.requestCount();
+    await backdate(f.sqlite); await backdate(f.turso);
+    assert.equal((await ingest.getCacheStatus(f.sqlite)).refreshDue, true);
+    assert.equal((await ingest.getCacheStatus(f.turso)).refreshDue, true);
+    stub.reset();
+    const result = await ingest.refreshData({ ...request, db:f.turso, sync:f.sync });
+    assert.equal(stub.requestCount(),sourceRequests);
+    assert.equal(result.rowsUpserted,0);
+    assert.equal(f.sync.targets.sqlite.rowsUpserted,0);
+    assert.equal(await runCount(f.sqlite),2);
+    assert.equal(await runCount(f.turso),2);
+    assert.ok((await ingest.getCacheStatus(f.sqlite)).fresh && (await ingest.getCacheStatus(f.turso)).fresh);
+  } finally { await f.close(); }
+});
+
+test('a busy peer prevents duplicate acquisition and releases any earlier reservation', async () => {
+  const f=await pair();
+  try {
+    const holder='external-peer-owner';
+    assert.equal(await repository.acquireRefreshLock(f.turso,{holder}),true);
+    stub.reset();
+    await assert.rejects(ingest.refreshData({...request,db:f.sqlite,sync:f.sync}),{code:'REFRESH_IN_PROGRESS'});
+    assert.equal(stub.requestCount(),0);
+    assert.equal(await runCount(f.sqlite),0);
+    assert.equal(await repository.acquireRefreshLock(f.sqlite,{holder:'probe'}),true);
+    await repository.releaseRefreshLock(f.sqlite,'probe');
+    await repository.releaseRefreshLock(f.turso,holder);
+    await ingest.refreshData({...request,db:f.turso,sync:f.sync});
+    assert.deepEqual(await values(f.sqlite),await values(f.turso));
+  } finally { await f.close(); }
+});
+
+test('a transient publication retry retains the coordinated lease and reuses the source', async () => {
+  const f=await pair();
+  try {
+    const originalTransaction=f.sqlite.transaction.bind(f.sqlite);
+    let injected=false;
+    f.sqlite.transaction=async (...args)=>{
+      const tx=await originalTransaction(...args);
+      const batch=tx.batch.bind(tx);
+      tx.batch=async statements=>{
+        if(!injected && statements.some(statement=>String(statement.sql).includes('INSERT INTO observations'))) {
+          injected=true;
+          throw Object.assign(new Error('SERVER_ERROR: Server returned HTTP status 404'),{name:'LibsqlError',code:'SERVER_ERROR'});
+        }
+        return batch(statements);
+      };
+      return tx;
+    };
+    stub.reset();
+    const result=await ingest.refreshData({...request,db:f.sqlite,sync:f.sync});
+    assert.equal(injected,true);
+    assert.equal(result.status,'success');
+    assert.equal(stub.requestCount(),3);
+    assert.equal(await runCount(f.sqlite),2);
+    assert.equal(await runCount(f.turso),1);
+    assert.deepEqual(await values(f.sqlite),await values(f.turso));
+    for(const db of [f.sqlite,f.turso]) {
+      assert.equal(await repository.acquireRefreshLock(db,{holder:'probe'}),true);
+      await repository.releaseRefreshLock(db,'probe');
+    }
+  } finally { await f.close(); }
+});
+
+test('unavailable peer leaves the active commit usable and retries just the peer with zero source requests', async () => {
+  const f=await pair();
+  try {
+    f.unavailable.add('turso');stub.reset();
+    const first=ingest.refreshData({...request,db:f.sqlite,sync:f.sync});
+    await assert.rejects(ingest.refreshData({...request,db:f.turso,sync:f.sync}),{code:'REFRESH_IN_PROGRESS'});
+    const result=await first;
+    assert.equal(result.status,'success');
+    const active=(await ingest.getCacheStatus(f.sqlite)).lastSuccessAt;
+    assert.equal((await ingest.getCacheStatus(f.turso)).lastSuccessAt,null);
+    assert.equal(f.sync.targets.turso.state,'failed');
+    assert.ok(f.sync.pending?.source?.complete);
+    f.unavailable.clear(); f.sync.pending.dueAt=0; stub.reset();
+    const decision=await ingest.maybeAutoRefresh(f.sqlite,{sync:f.sync,checkReplica:true});
+    assert.equal(decision.reason,'sync-retry');
+    await waitIdle();
+    assert.equal(stub.requestCount(),0);
+    assert.equal(await runCount(f.sqlite),1);
+    assert.equal((await ingest.getCacheStatus(f.sqlite)).lastSuccessAt,active);
+    assert.ok((await ingest.getCacheStatus(f.turso)).fresh);
+    assert.deepEqual(await values(f.sqlite),await values(f.turso));
+    assert.equal(f.sync.pending,null);
+  } finally { await f.close(); }
+});
+
+test('peer publish failure preserves its old generation, then replays only failed writes', async () => {
+  const f=await pair();
+  try {
+    stub.reset(); await ingest.refreshData({...request,db:f.turso,sync:f.sync});
+    const oldRows=await values(f.sqlite);
+    const oldSuccess=(await ingest.getCacheStatus(f.sqlite)).lastSuccessAt;
+    const originalTransaction=f.sqlite.transaction.bind(f.sqlite);
+    f.sqlite.transaction=async (...args) => {
+      const tx=await originalTransaction(...args);
+      const batch=tx.batch.bind(tx);
+      tx.batch=async statements=>{
+        if(statements.some(statement=>String(statement.sql).includes('INSERT INTO observations'))) throw new Error('Injected peer publication failure');
+        return batch(statements);
+      };
+      return tx;
+    };
+    transform=(key,rows)=>key!=='nominal_current'?rows:rows.map(row=>row.countryiso3code==='IND'&&Number(row.date)===2025&&row.value!=null?{...row,value:Number(row.value)+42}:row);
+    stub.reset();
+    const result=await ingest.refreshData({...request,db:f.turso,sync:f.sync});
+    assert.equal(result.status,'success');
+    assert.equal(result.rowsUpserted,1);
+    assert.deepEqual(await values(f.sqlite),oldRows);
+    assert.equal((await ingest.getCacheStatus(f.sqlite)).lastSuccessAt,oldSuccess);
+    assert.equal((await ingest.getCacheStatus(f.sqlite)).lastRun.status,'failed');
+    assert.ok(f.sync.pending?.source?.complete);
+    f.sqlite.transaction=originalTransaction;
+    f.sync.pending.dueAt=0;stub.reset();
+    await ingest.maybeAutoRefresh(f.turso,{sync:f.sync,checkReplica:true});
+    await waitIdle();
+    assert.equal(stub.requestCount(),0);
+    assert.deepEqual(await values(f.sqlite),await values(f.turso));
+    assert.equal(f.sync.targets.sqlite.rowsUpserted,1);
+    assert.equal(await runCount(f.turso),2);
+    assert.equal(f.sync.pending,null);
+  } finally { await f.close(); }
+});
+
+test('a stale peer shares a newly acquired source revision with the fresh serving store', async () => {
+  const f=await pair();
+  try {
+    stub.reset(); await ingest.refreshData({db:f.sqlite,sync:f.sync});
+    await backdate(f.turso);
+    const previous=(await ingest.getCacheStatus(f.sqlite)).lastSuccessAt;
+    const oldRows=await values(f.sqlite);
+    const previousRequests=stub.requestCount();
+    transform=(key,rows)=>key!=='nominal_current'?rows:rows.map(row=>row.countryiso3code==='IND'&&Number(row.date)===2025&&row.value!=null?{...row,value:Number(row.value)+42}:row);
+    stub.reset();
+    const decision=await ingest.maybeAutoRefresh(f.sqlite,{sync:f.sync,checkReplica:true});
+    assert.equal(decision.reason,'replica-stale');
+    await waitIdle();
+    assert.ok((await ingest.getCacheStatus(f.sqlite)).lastSuccessAt>previous);
+    assert.ok((await ingest.getCacheStatus(f.turso)).fresh);
+    assert.equal(stub.requestCount(),previousRequests);
+    assert.equal(await runCount(f.sqlite),2);
+    assert.equal(await runCount(f.turso),2);
+    assert.equal(f.sync.targets.turso.rowsUpserted,1);
+    assert.equal(f.sync.targets.sqlite.rowsUpserted,1);
+    assert.notDeepEqual(await values(f.sqlite),oldRows);
+    assert.deepEqual(await values(f.sqlite),await values(f.turso));
+  } finally { await f.close(); }
+});

@@ -10,7 +10,7 @@ import { AnalyticalTable } from '../components/AnalyticalTable.jsx';
 
 import { Fragment, useCallback, useEffect, useId, useMemo, useState, useSyncExternalStore } from 'react';
 import { api } from '../api/client.js';
-import { AnnualOrCategoricalChart } from '../components/charts/AnnualChart.jsx';
+import AnnualChart, { AnnualOrCategoricalChart } from '../components/charts/AnnualChart.jsx';
 import ChartCard from '../components/charts/ChartCard.jsx';
 import { MovementModeControl, MovementResearch, MovementResearchPanel } from '../components/MovementComparison.jsx';
 import { METRICS, SUBJECTS, activeRegistryVersion, isCapitalMetricKey, isExternalMetricKey, isFxMetricKey, isPopulationMetricKey, isPricesMetricKey, isTradeMetricKey, metricDecimals, metricKeysForSubject, movementBasisOptions, subjectOf } from '../config/metrics.js';
@@ -50,7 +50,7 @@ function signMeaning(n) {
 
 const RANKING_BASIS = Object.freeze({ LEVEL: 'level', GROWTH: 'growth', PERIOD_TOTAL: 'period_total', PERIOD_AVERAGE: 'period_average' });
 
-function MovementControls({ availableYears, yearA, yearB, yearMid, metricKey, basis = 'level', country, countries = [], onYearA, onYearB, onYearMid, onMetric, onBasis, onCountry, onSwap }) {
+function MovementControls({ availableYears, yearA, yearB, yearMid, metricKey, basis = 'level', country, countries = [], onYearA, onYearB, onYearMid, onMetric, onBasis, onCountry }) {
   const validMidYears = (availableYears ?? []).filter(
     (y) => yearA != null && yearB != null && y > Math.min(yearA, yearB) && y < Math.max(yearA, yearB),
   );
@@ -121,90 +121,69 @@ function MovementControls({ availableYears, yearA, yearB, yearMid, metricKey, ba
         options={(availableYears ?? []).map((y) => ({ value: String(y), label: String(y) }))}
         onChange={(v) => onYearB(Number(v))}
       />
-      <Field label="Swap" htmlFor="mv-swap">
-        <button id="mv-swap" type="button" className="btn btn-secondary" onClick={onSwap} aria-label="Swap year A and year B">
-          ⇄ Swap A/B
-        </button>
-      </Field>
     </form>
   );
 }
 
-function SummaryCards({ data, focusName }) {
-  const fm = data.focusMovement;
-  const years = data.years;
+function movementLevelUnit(metric) {
+  if (!metric?.unit) return null;
+  return metric.unit + (subjectOf(metric.key) === 'gdp_per_capita' ? ' per person' : '');
+}
+
+function LevelMovementSummary({ data, focusName, mode = 'observed' }) {
+  const movement = data.focusMovement;
+  const { a, mid, b } = data.years;
   const metric = data.metric;
-  if (!fm) return null;
-  return (
-    <>
-    <div className="cards" role="region" aria-label={`${focusName} ranking movement summary`}>
-      <div className="card">
-        <h3>
-          Start year · {years.a} <span className="card-unit">observed ranking</span>
-        </h3>
-        <p className="card-rank">
-          {fm.fullRankA != null ? `#${fm.fullRankA} / ${fm.denominatorA}` : 'n/a'}
-        </p>
-        <p className="card-unit">
-          {fm.denominatorA != null
-            ? `${fm.denominatorA} economies with valid observations in ${years.a}`
-            : 'Denominator unavailable.'}
-        </p>
-        <p className="card-code mono">
-          {metric.indicatorCode} · {metric.unit}
-        </p>
-      </div>
-      <div className="card">
-        <h3>
-          End year · {years.b} <span className="card-unit">observed ranking</span>
-        </h3>
-        <p className="card-rank">
-          {fm.fullRankB != null ? `#${fm.fullRankB} / ${fm.denominatorB}` : 'n/a'}
-        </p>
-        <p className="card-unit">
-          {fm.denominatorB != null
-            ? `${fm.denominatorB} economies with valid observations in ${years.b}`
-            : 'Denominator unavailable.'}
-        </p>
-        <p className="card-code mono">
-          {metric.indicatorCode} · {metric.unit}
-        </p>
-      </div>
-      <div className="card card-result">
-        <h3>Result · position number change</h3>
-        <p className="card-result-value" aria-label={`Position number changed by ${fm.positionNumberChange}`}>
-          {fm.positionNumberChange != null ? formatSigned(fm.positionNumberChange) : 'n/a'}
-        </p>
-        <p className="card-unit">
-          {fm.positionNumberChange != null ? signMeaning(fm.positionNumberChange) : 'Decomposition unavailable.'}
-        </p>
-        <p className="card-unit">
-          {fm.placesGained != null
-            ? `${fm.placesGained > 0 ? `${formatPlaces(fm.placesGained)} gained` : fm.placesGained < 0 ? `${formatPlaces(fm.placesGained)} lost` : 'No change in places'} (places gained = ${formatSigned(fm.placesGained)})`
-            : ''}
-        </p>
-      </div>
-    </div>
-    {fm.positionNumberChange != null && fm.commonEffect != null && fm.observedSetEffect != null ? (
-      <div className="lfl-grid" role="region" aria-label="Observed versus like-for-like movement">
-        <div className="lfl-box lfl-box-lfl">
-          <p className="lfl-label">Like-for-like movement</p>
-          <p className="card-result-value">
-            {formatSigned(fm.commonEffect)} <span className="result-unit">positions</span>
-          </p>
-          <p className="card-unit">Among economies observed in both years — within-universe economics.</p>
-        </div>
-        <div className="lfl-box lfl-box-observed">
-          <p className="lfl-label">Observed-set effect</p>
-          <p className="card-result-value">
-            {formatSigned(fm.observedSetEffect)} <span className="result-unit">positions</span>
-          </p>
-          <p className="card-unit">From economies entering or leaving the ranking above the focus — coverage, not economics.</p>
-        </div>
-      </div>
-    ) : null}
-    </>
-  );
+  if (!movement) return null;
+  const focus = data.economies?.rows?.find(row => row.iso3 === data.focus?.iso3);
+  const unit = movementLevelUnit(metric);
+  const commonMode = mode === 'common';
+  const points = [
+    { year: a, rank: commonMode ? movement.commonRankA : movement.fullRankA, denominator: commonMode ? movement.denominatorCommon : movement.denominatorA, display: focus?.displayA },
+    ...(mid == null ? [] : [{ year: mid, rank: commonMode ? movement.commonRankMid : movement.fullRankMid, denominator: commonMode ? movement.denominatorCommon : movement.denominatorMid, display: focus?.displayMid }]),
+    { year: b, rank: commonMode ? movement.commonRankB : movement.fullRankB, denominator: commonMode ? movement.denominatorCommon : movement.denominatorB, display: focus?.displayB },
+  ];
+  const overall = { start: a, end: b, number: movement.positionNumberChange, gained: movement.placesGained,
+    common: movement.commonEffect, coverage: movement.observedSetEffect };
+  const intervals = mid == null ? [overall] : [
+    { start: a, end: mid, number: movement.positionNumberChangeAM, gained: movement.placesGainedAM,
+      common: movement.commonEffectAM, coverage: movement.observedSetEffectAM },
+    { start: mid, end: b, number: movement.positionNumberChangeMB, gained: movement.placesGainedMB,
+      common: movement.commonEffectMB, coverage: movement.observedSetEffectMB },
+    overall,
+  ];
+  return <>
+    <AnalyticalTable label={focusName + ' ranking movement summary'}>
+      <table className="table table-compact">
+        <caption className="sr-only">{metric.indicatorCode} · {unit}</caption>
+        <thead><tr><th scope="col">Year</th><th scope="col" className="num">Observation ({unit})</th>
+          <th scope="col" className="num">{commonMode ? 'Common rank / eligible' : 'Observed rank / eligible'}</th></tr></thead>
+        <tbody>{points.map(({ year, rank, denominator, display }) => <tr key={year}>
+          <th scope="row">{year}</th><td className="num">{display ?? '—'}</td>
+          <td className="num">{rank != null ? '#' + rank : '—'} / {denominator ?? '—'}</td>
+        </tr>)}</tbody>
+      </table>
+    </AnalyticalTable>
+    <AnalyticalTable label={commonMode ? 'Like-for-like position number changes' : 'Observed position number changes'}>
+      <table className="table table-compact">
+        <thead><tr><th scope="col">Period</th><th scope="col" className="num">Observation change</th>
+          <th scope="col" className="num">Position number change</th><th scope="col">Places gained or lost</th>
+          {!commonMode ? <><th scope="col" className="num">Like-for-like movement</th><th scope="col" className="num">Observed-set effect</th></> : null}</tr></thead>
+        <tbody>{intervals.map(({ start, end, number, gained, common, coverage }) => {
+          const change = data.levelChanges?.find(period => period.start === start && period.end === end);
+          return <tr key={start + '-' + end}>
+            <th scope="row">{start}–{end}</th>
+            <td className="num">{change?.value != null ? (change.value > 0 ? '+' : '') + formatDecimal(change.value, metricDecimals(metric.key)) + ' ' + (change.unit === metric.unit ? unit : change.unit) : '—'}</td>
+            <td className="num">{(commonMode ? common : number) != null ? formatSigned(commonMode ? common : number) : '—'}</td>
+            <td>{commonMode ? (common == null ? '—' : common === 0 ? 'No change' : formatPlaces(-common) + (common < 0 ? ' gained' : ' lost'))
+              : gained == null ? '—' : gained === 0 ? 'No change' : formatPlaces(gained) + (gained > 0 ? ' gained' : ' lost')}</td>
+            {!commonMode ? <><td className="num">{common != null ? formatSigned(common) : '—'}</td>
+            <td className="num">{coverage != null ? formatSigned(coverage) : '—'}</td></> : null}
+          </tr>;
+        })}</tbody>
+      </table>
+    </AnalyticalTable>
+  </>;
 }
 
 function StorySentence({ data, focusName }) {
@@ -246,53 +225,6 @@ function StorySentence({ data, focusName }) {
         the ranking definition, these outside-common-set changes contributed{' '}
         {pool > 0 ? `+${pool}` : `${pool}`} to {focusName}&apos;s position number.
       </p>
-    </div>
-  );
-}
-
-function SummaryCards3({ data, focusName }) {
-  const fm = data.focusMovement;
-  const years = data.years;
-  const metric = data.metric;
-  if (!fm) return null;
-  const card = (title, rank, denom, year) => (
-    <div className="card">
-      <h3>
-        {title} · {year} <span className="card-unit">observed ranking</span>
-      </h3>
-      <p className="card-rank">{rank != null ? `#${rank} / ${denom}` : 'n/a'}</p>
-      <p className="card-unit">
-        {denom != null ? `${denom} economies with valid observations in ${year}` : 'Denominator unavailable.'}
-      </p>
-      <p className="card-code mono">
-        {metric.indicatorCode} · {metric.unit}
-      </p>
-    </div>
-  );
-  const seg = (label, change, gained) => (
-    <div className="card card-result">
-      <h3>{label}</h3>
-      <p className="card-result-value">{change != null ? formatSigned(change) : 'n/a'}</p>
-      <p className="card-unit">{change != null ? signMeaning(change) : 'Decomposition unavailable.'}</p>
-      <p className="card-unit">
-        {gained != null
-          ? `${gained > 0 ? `${formatPlaces(gained)} gained` : gained < 0 ? `${formatPlaces(gained)} lost` : 'No change in places'} (places gained = ${formatSigned(gained)})`
-          : ''}
-      </p>
-    </div>
-  );
-  return (
-    <div>
-      <div className="cards" role="region" aria-label={`${focusName} observed ranking at three points`}>
-        {card('Start', fm.fullRankA, fm.denominatorA, years.a)}
-        {card('Middle year', fm.fullRankMid, fm.denominatorMid, years.mid)}
-        {card('End', fm.fullRankB, fm.denominatorB, years.b)}
-      </div>
-      <div className="cards" role="region" aria-label="Observed position number changes">
-        {seg(`${years.a} → ${years.mid} · observed`, fm.positionNumberChangeAM, fm.placesGainedAM)}
-        {seg(`${years.mid} → ${years.b} · observed`, fm.positionNumberChangeMB, fm.placesGainedMB)}
-        {seg(`${years.a} → ${years.b} · observed`, fm.positionNumberChange, fm.placesGained)}
-      </div>
     </div>
   );
 }
@@ -1094,10 +1026,11 @@ function ThreeYearResults({ data, focusIso, focusName = focusIso ?? 'Selected ec
       <h3 className="subhead">What happened to {focusName}&apos;s position number?</h3>
       <MovementModeControl mode={rankMode} onChange={setRankMode} scope="year" />
       {rankMode === 'observed' ? <>
-        <SummaryCards3 data={data} focusName={focusName} />
-        <div className="explanation" role="note" aria-label="Result in words">
-        <StorySentence3 data={data} focusName={focusName} />
-      </div>
+        <LevelMovementSummary data={data} focusName={focusName} />
+        <details className="chart-data-fallback">
+          <summary>How the observed position changed</summary>
+          <StorySentence3 data={data} focusName={focusName} />
+        </details>
       <p className="footnote">
         Position numbers: lower is a higher place. Denominators count {data.universe.membershipRule}: #
         {fm.fullRankA}/{fm.denominatorA} in {y.a}, #{fm.fullRankMid}/{fm.denominatorMid} in {y.mid} and #
@@ -1108,58 +1041,7 @@ function ThreeYearResults({ data, focusIso, focusName = focusIso ?? 'Selected ec
       <p className="section-sub">
         {u.common} economies have valid observations in {y.a}, {y.mid} and {y.b}.
       </p>
-      <div className="duo" role="group" aria-label={`Like-for-like comparison, ${u.common} economies observed in all three years`}>
-        <div className="duo-box">
-          <span className="duo-year">Start · {y.a}</span>
-          <span className="duo-rank">
-            #{fm.commonRankA} / {fm.denominatorCommon}
-          </span>
-        </div>
-        <span className="duo-arrow" aria-hidden="true">
-          →
-        </span>
-        <div className="duo-box">
-          <span className="duo-year">Middle year · {y.mid}</span>
-          <span className="duo-rank">
-            #{fm.commonRankMid} / {fm.denominatorCommon}
-          </span>
-        </div>
-        <span className="duo-arrow" aria-hidden="true">
-          →
-        </span>
-        <div className="duo-box">
-          <span className="duo-year">End · {y.b}</span>
-          <span className="duo-rank">
-            #{fm.commonRankB} / {fm.denominatorCommon}
-          </span>
-        </div>
-      </div>
-      <dl className="facts">
-        <div>
-          <dt>
-            {y.a} → {y.mid} · common movement
-          </dt>
-          <dd className="num">
-            {formatSigned(fm.commonEffectAM)} positions ({signMeaning(fm.commonEffectAM)})
-          </dd>
-        </div>
-        <div>
-          <dt>
-            {y.mid} → {y.b} · common movement
-          </dt>
-          <dd className="num">
-            {formatSigned(fm.commonEffectMB)} positions ({signMeaning(fm.commonEffectMB)})
-          </dd>
-        </div>
-        <div>
-          <dt>
-            {y.a} → {y.b} · common movement
-          </dt>
-          <dd className="num">
-            {formatSigned(fm.commonEffect)} positions ({signMeaning(fm.commonEffect)})
-          </dd>
-        </div>
-      </dl>
+      <LevelMovementSummary data={data} focusName={focusName} mode="common" />
       <p>
         These {u.common} economies are the only economies used to calculate the like-for-like movement. All
         three positions use the same comparison population.
@@ -1174,13 +1056,14 @@ function ThreeYearResults({ data, focusIso, focusName = focusIso ?? 'Selected ec
       {focusValues3.length === 3 ? (
         <ChartCard
           title={`${data.focus?.name ?? 'Focus'} level value, ${y.a} to ${y.mid} to ${y.b}`}
-          unit={data.metric?.unit}
+          unit={movementLevelUnit(data.metric)}
           summary={`${data.focus?.name ?? 'Focus'} level values ${focusValues3.map((p) => `${p.year}: ${p.value}`).join(', ')}`}
         >
           <AnnualOrCategoricalChart
-            entries={focusValues3.map((p) => ({ name: String(p.year), value: p.value }))}
-            unit={data.metric?.unit}
+            entries={(data.annualLevels ?? focusValues3).map((p) => ({ name: String(p.year), value: p.value }))}
+            unit={movementLevelUnit(data.metric)}
             decimals={decimals3}
+            referenceYears={[y.a, y.mid, y.b]}
           />
         </ChartCard>
       ) : null}
@@ -1267,7 +1150,7 @@ function ThreeYearResults({ data, focusIso, focusName = focusIso ?? 'Selected ec
       </p>
       <button
         type="button"
-        className="btn btn-secondary"
+        className="evidence-disclosure"
         onClick={() => setListsOpen((v) => !v)}
         aria-expanded={listsOpen}
       >
@@ -1381,7 +1264,7 @@ function ThreeYearResults({ data, focusIso, focusName = focusIso ?? 'Selected ec
       </p>
       <button
         type="button"
-        className="btn btn-secondary"
+        className="evidence-disclosure"
         onClick={() => setCommonOpen((v) => !v)}
         aria-expanded={commonOpen}
       >
@@ -1489,8 +1372,11 @@ function ThreeYearResults({ data, focusIso, focusName = focusIso ?? 'Selected ec
           </dd>
         </div>
       </dl>
-      <div className="explanation" role="note" aria-label={fm.identityText ?? 'Decomposition'}>
-        <p className="mono footnote">Backend verification: {fm.identityText}</p>
+      <div className="decomposition-reconciliation" role="note" aria-label={fm.identityText ?? 'Decomposition'}>
+        <details className="chart-data-fallback">
+          <summary>Calculation verification</summary>
+          <p className="mono footnote">{fm.identityText}</p>
+        </details>
         <p>
           Each segment uses the same {u.common}-economy universe. Common-set movement is change among the
           same economies; outside-common-set effect is the effect of economies outside Common entering or
@@ -2086,7 +1972,7 @@ function GrowthPeriodTable({ intervals, metric, mode, isFlow, focusName }) {
   return <AnalyticalTable label={focusName + ' growth by interval'} className="growth-period-table">
     <table className="table">
       <caption className="sr-only">{metric.indicatorCode} · {metric.unit}</caption>
-      <thead><tr><th scope="col">Period</th><th scope="col" className="num">{isFlow ? 'Flow change' : 'Growth'}</th>
+      <thead><tr><th scope="col">Period</th><th scope="col" className="num">Change ({movementLevelUnit(metric)})</th><th scope="col" className="num">{isFlow ? 'Flow change' : 'Growth'}</th>
         <th scope="col" className="num">Rank / eligible</th><th scope="col" className="num">Peer average</th>
         <th scope="col" className="num">Difference</th><th scope="col">Inputs</th></tr></thead>
       <tbody>{intervals.map(({ key, block: iv }) => {
@@ -2098,6 +1984,7 @@ function GrowthPeriodTable({ intervals, metric, mode, isFlow, focusName }) {
         return <tr key={key}>
           <th scope="row">{iv.startYear}–{iv.endYear}<small className="monitor-code">{isFlow ? 'Annual flow endpoints' : iv.endYear - iv.startYear === 1 ? 'Annual YoY' : 'Endpoint change'}</small></th>
           {iv.available ? <>
+            <td className="num">{iv.absoluteDisplay ?? '—'}</td>
             <td className="num movement-growth-value">{iv.indiaGrowthDisplay ?? '—'}</td>
             <td className="num">{rank != null ? '#' + rank : '—'} / {count ?? '—'}</td>
             <td className="num">{average ?? 'Unavailable'}{average != null ? <small className="monitor-code">{peers} peers</small> : null}</td>
@@ -2105,15 +1992,42 @@ function GrowthPeriodTable({ intervals, metric, mode, isFlow, focusName }) {
             <td><details className="rank-observation"><summary>Verification</summary>
               <span>{metric.indicatorCode} · {metric.unit}</span>
               <span>Level {iv.startDisplay ?? '—'} → {iv.endDisplay ?? '—'}</span>
-              <span>Absolute change {iv.absoluteDisplay ?? '—'}</span>
               {iv.endpointMeaning ? <span>{iv.endpointMeaning}</span> : null}
-              <span>Backend verification {iv.identityText}</span>
+              <span>Calculation verification {iv.identityText}</span>
             </details></td>
-          </> : <td colSpan={5}>{iv.reasonText ?? iv.reason ?? 'Decomposition unavailable.'}</td>}
+          </> : <td colSpan={6}>{iv.reasonText ?? iv.reason ?? 'Decomposition unavailable.'}</td>}
         </tr>;
       })}</tbody>
     </table>
   </AnalyticalTable>;
+}
+
+function GrowthTrajectory({ annual, focusName, mode, years }) {
+  const observed = mode === 'observed';
+  const focus = observed ? 'focus' : 'focusCommon';
+  const peer = observed ? 'observed' : 'common';
+  const count = observed ? 'observedCount' : 'commonCount';
+  const intervals = Object.entries(annual);
+  const series = intervals.flatMap(([id, points]) => {
+    const reference = intervals.length > 1 ? ' · from ' + points[0].year : '';
+    return [[focus, focusName], [peer, 'Peer average']].map(([key, name]) => ({
+      id: id + key,
+      label: name + reference,
+      points: points.map(point => ({ x: point.year, y: point[key] })),
+    }));
+  });
+  return <>
+    <AnnualChart series={series} unit="%" decimals={2} zeroLine referenceYears={[years.a, years.mid, years.b]} />
+    <p className="footnote">{observed
+      ? 'Each annual peer average uses eligible economies with valid values for that year and the reference year.'
+      : 'The peer average is shown only when the fixed like-for-like peer cohort supports the point.'}</p>
+    <ChartDataFallback label="annual changes and peer coverage"
+      columns={[{ header: 'Reference year' }, { header: 'Year' }, { header: focusName, unit: '%' },
+        { header: 'Peer average', unit: '%' }, { header: 'Peers with valid data' }]}
+      rows={intervals.flatMap(([, points]) => points.map(point => [
+        points[0].year, point.year, point[focus] ?? '—', point[peer] ?? '—', point[count],
+      ]))} />
+  </>;
 }
 
 /**
@@ -2220,7 +2134,7 @@ function GrowthDecomposition({ data, intervals, focusName = 'Selected economy' }
                 Observed growth rank − outside-common economies ranked above {focusName} = like-for-like growth
                 rank. This identity is per interval; intervals are never added together.
               </p>
-              <p className="mono footnote">Backend verification: {iv.identityText}</p>
+              <details className="chart-data-fallback"><summary>Calculation verification</summary><p className="mono footnote">{iv.identityText}</p></details>
             </div>
           );
         })}
@@ -2354,13 +2268,16 @@ function GrowthResults({ data, focusIso, focusName = focusIso ?? 'Selected econo
       ) : null}
       <MovementModeControl mode={mode} onChange={setMode} />
       <GrowthPeriodTable intervals={intervals} metric={metric} mode={mode} isFlow={isFlow} focusName={focusName} />
-      {intervals.some(({ block }) => block?.available && block?.indiaGrowthPercent != null) ? (
+      {data.focusMovement?.trajectoryIssue ? <StatusBlock sectionName="annual chart"
+        error={{ message: 'The annual changes could not be verified against the interval results.' }} />
+        : intervals.some(({ block }) => block?.available && block?.indiaGrowthPercent != null) ? (
         <ChartCard
-          title={`${focusName} ${isFlow ? 'annual-flow change' : 'endpoint change'} by interval`}
+          title={`${focusName} ${isFlow ? 'annual-flow change' : 'endpoint change'}`}
           unit="%"
           summary={`${focusName} interval changes: ${intervals.filter(({ block }) => block?.available).map(({ block, label }) => `${label} ${block.indiaGrowthDisplay ?? ''}`).join('; ')}`}
         >
-          <AnnualOrCategoricalChart
+          {data.focusMovement?.annualGrowth ? <GrowthTrajectory annual={data.focusMovement.annualGrowth}
+            focusName={focusName} mode={mode} years={y} /> : <AnnualOrCategoricalChart
             entries={intervals.map(({ block, label }) => ({ x: label,
               focus: block?.available ? block.indiaGrowthPercent : null,
               benchmark: block?.available ? mode === 'observed' ? block.peerAvgObserved : block.peerAvgCommon : null,
@@ -2368,7 +2285,7 @@ function GrowthResults({ data, focusIso, focusName = focusIso ?? 'Selected econo
             series={[{ key: 'focus', label: focusName }, { key: 'benchmark', label: 'Other-economy average · ' + (mode === 'observed' ? 'Observed' : 'Like-for-like') }]}
             unit="%"
             decimals={2}
-          />
+          />}
         </ChartCard>
       ) : null}
       <p className="footnote">
@@ -2406,7 +2323,7 @@ function GrowthResults({ data, focusIso, focusName = focusIso ?? 'Selected econo
       </p>
       <button
         type="button"
-        className="btn btn-secondary"
+        className="evidence-disclosure"
         onClick={() => setListsOpen((v) => !v)}
         aria-expanded={listsOpen}
       >
@@ -2515,7 +2432,7 @@ function GrowthResults({ data, focusIso, focusName = focusIso ?? 'Selected econo
       </p>
       <button
         type="button"
-        className="btn btn-secondary"
+        className="evidence-disclosure"
         onClick={() => setCommonOpen((v) => !v)}
         aria-expanded={commonOpen}
       >
@@ -2823,6 +2740,7 @@ export default function RankMovement({ availableYears, yearA, yearB, yearMid = n
           ...(breakerActive ? { yearMid } : {}),
           country,
           detail: 'full',
+          annual: true,
           ...(growthActive ? { mode: 'yoy' } : {}),
         },
         { signal },
@@ -2905,12 +2823,6 @@ export default function RankMovement({ availableYears, yearA, yearB, yearMid = n
     const page = Math.min(Math.max(1, commonPage), pages);
     return { base: sorted, page, pages, pageSize, slice: sorted.slice((page - 1) * pageSize, page * pageSize) };
   }, [enteredExited.common, commonQuery, commonRelation, commonSort, commonPage]);
-
-  const swap = () => {
-    if (yearA == null || yearB == null) return;
-    onYearA(yearB);
-    onYearB(yearA);
-  };
 
   const meta = data?.metric ?? METRICS[metricKey];
 
@@ -3138,10 +3050,6 @@ export default function RankMovement({ availableYears, yearA, yearB, yearMid = n
           setCommonPage(1);
           if (onBasis) onBasis(v);
         }}
-        onSwap={() => {
-          setTab('all');
-          swap();
-        }}
       />
       {sameYear ? (
         <div className="status status-error" role="alert">
@@ -3172,10 +3080,11 @@ export default function RankMovement({ availableYears, yearA, yearB, yearMid = n
       <h3 className="subhead">What happened to {focusName}&apos;s position number?</h3>
             <MovementModeControl mode={rankMode} onChange={setRankMode} scope="year" />
       {rankMode === 'observed' ? <>
-        <SummaryCards data={data} focusName={focusName} />
-        <div className="explanation" role="note" aria-label="Result in words">
+        <LevelMovementSummary data={data} focusName={focusName} />
+        <details className="chart-data-fallback">
+              <summary>How the observed position changed</summary>
               <StorySentence data={data} focusName={focusName} />
-            </div>
+            </details>
             <p className="footnote">
               Position numbers: lower is a higher place. Denominators count {data.universe.membershipRule}:
               #{data.focusMovement.fullRankA}/{data.focusMovement.denominatorA} in {data.years.a} and #
@@ -3186,26 +3095,7 @@ export default function RankMovement({ availableYears, yearA, yearB, yearMid = n
             <p className="section-sub">
               {data.universe.common} economies had valid observations in both {data.years.a} and {data.years.b}.
             </p>
-            <div className="duo" role="group" aria-label={`Like-for-like comparison, ${data.universe.common} economies observed in both years`}>
-              <div className="duo-box">
-                <span className="duo-year">{data.years.a}</span>
-                <span className="duo-rank">
-                  #{data.focusMovement.commonRankA} / {data.focusMovement.denominatorCommon}
-                </span>
-              </div>
-              <span className="duo-arrow" aria-hidden="true">
-                →
-              </span>
-              <div className="duo-box">
-                <span className="duo-year">{data.years.b}</span>
-                <span className="duo-rank">
-                  #{data.focusMovement.commonRankB} / {data.focusMovement.denominatorCommon}
-                </span>
-              </div>
-              <span className="duo-delta num">
-                {formatSigned(data.focusMovement.commonEffect)} positions ({signMeaning(data.focusMovement.commonEffect)})
-              </span>
-            </div>
+            <LevelMovementSummary data={data} focusName={focusName} mode="common" />
             <p>
               These {data.universe.common} economies are the only economies used to calculate the like-for-like
               movement.
@@ -3229,13 +3119,14 @@ export default function RankMovement({ availableYears, yearA, yearB, yearMid = n
               return (
                 <ChartCard
                   title={`${focusName} level value, ${data.years.a} vs ${data.years.b}`}
-                  unit={data.metric?.unit}
+                  unit={movementLevelUnit(data.metric)}
                   summary={`${focusName} level values ${points.map((p) => `${p.year}: ${p.value}`).join(', ')}`}
                 >
                   <AnnualOrCategoricalChart
-                    entries={points.map((p) => ({ name: String(p.year), value: p.value }))}
-                    unit={data.metric?.unit}
+                    entries={(data.annualLevels ?? points).map((p) => ({ name: String(p.year), value: p.value }))}
+                    unit={movementLevelUnit(data.metric)}
                     decimals={metricDecimals(metricKey)}
+                    referenceYears={[data.years.a, data.years.b]}
                   />
                 </ChartCard>
               );
@@ -3330,7 +3221,7 @@ export default function RankMovement({ availableYears, yearA, yearB, yearMid = n
                 </dd>
               </div>
             </dl>
-            <div className="explanation" role="note" aria-label="Observed-set effect in words">
+            <div className="decomposition-reconciliation" role="note" aria-label="Observed-set effect in words">
               <p>
                 {data.focusMovement.enteredAboveB} {data.focusMovement.enteredAboveB === 1 ? 'economy' : 'economies'}{' '}
                 entered the {data.years.b} observed ranking above {focusName}. {data.focusMovement.exitedAboveA}{' '}
@@ -3355,7 +3246,7 @@ export default function RankMovement({ availableYears, yearA, yearB, yearMid = n
             </p>
             <button
               type="button"
-              className="btn btn-secondary"
+              className="evidence-disclosure"
               onClick={() => setListsOpen((v) => !v)}
               aria-expanded={listsOpen}
             >
@@ -3486,7 +3377,7 @@ export default function RankMovement({ availableYears, yearA, yearB, yearMid = n
             </p>
             <button
               type="button"
-              className="btn btn-secondary"
+              className="evidence-disclosure"
               onClick={() => setCommonOpen((v) => !v)}
               aria-expanded={commonOpen}
             >
@@ -3589,13 +3480,13 @@ export default function RankMovement({ availableYears, yearA, yearB, yearMid = n
                 </dd>
               </div>
             </dl>
-            <div className="explanation" role="note" aria-label={data.focusMovement.identityText ?? 'Decomposition'}>
+            <div className="decomposition-reconciliation" role="note" aria-label={data.focusMovement.identityText ?? 'Decomposition'}>
               <p className="mono" aria-label="Clean verification equation">
                 {formatSigned(data.focusMovement.positionNumberChange)} ={' '}
                 {formatSigned(data.focusMovement.commonEffect)} + {data.focusMovement.enteredAboveB} −{' '}
                 {data.focusMovement.exitedAboveA}
               </p>
-              <p className="mono footnote">Backend verification: {data.focusMovement.identityText}</p>
+              <details className="chart-data-fallback"><summary>Calculation verification</summary><p className="mono footnote">{data.focusMovement.identityText}</p></details>
               <p>Full position-number change = common-set movement + observed-set effect.</p>
               <p>
                 Here, {focusName}&apos;s position number changed by {formatSigned(data.focusMovement.positionNumberChange)}{' '}

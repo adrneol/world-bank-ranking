@@ -127,6 +127,9 @@ async function fetchJson(url, { timeoutMs = config.worldBank.timeoutMs } = {}) {
       signal: controller.signal,
       headers: {
         Accept: 'application/json',
+        // A refresh is an upstream freshness check. Ask intermediaries to
+        // revalidate cached responses before treating their vintage as current.
+        'Cache-Control': 'no-cache',
         // The API is open; no credential is sent.
         'User-Agent': 'worldbank-india-gdp-ranking/1.0 (data verification tool)',
       },
@@ -175,6 +178,7 @@ export async function getWithRetry(url, options = {}) {
 
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     try {
+      options.onAttempt?.();
       return await fetchJson(url, { timeoutMs });
     } catch (error) {
       lastError = error;

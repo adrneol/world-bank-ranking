@@ -6,7 +6,7 @@
  * denominator all come from the backend ranking engine.
  */
 
-import { FOCUS_COUNTRY, METRICS, METRIC_KEYS } from '../config.js';
+import { FOCUS_COUNTRY, METRICS, METRIC_KEYS, config } from '../config.js';
 import {
   countEligibleCountries,
   getEligibleObservations,
@@ -14,7 +14,7 @@ import {
   getYearRange,
 } from '../db/repository.js';
 import { describeMetric, formatValue } from '../domain/format.js';
-import { directionFor, paginate, rankByValue, searchRanked } from '../domain/ranking.js';
+import { directionFor, neighborWindow, paginate, rankByValue, searchRanked } from '../domain/ranking.js';
 import { sourceAttribution } from './attribution.js';
 
 /**
@@ -110,6 +110,7 @@ export async function buildFullRanking(db, options = {}) {
       matches: searchMatches,
     },
     focus: focusRow ? decorate(focusRow) : null,
+    focusContext: focusRow ? neighborWindow(ranked, focusRow.rank, Math.min(5, config.neighborsDefault)).rows.map(decorate) : [],
     columns: ['rank', 'country', 'iso3', 'rawValue', 'displayValue'],
     source: sourceAttribution(),
     notes: [

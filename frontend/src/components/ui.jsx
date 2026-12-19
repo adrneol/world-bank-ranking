@@ -288,7 +288,7 @@ export function ChartDataFallback({ label = 'chart values', regionName = null, c
                       {cell}
                     </th>
                   ) : (
-                    <td key={c} className="num">
+                    <td key={c} className={columns[c]?.numeric === false ? undefined : 'num'}>
                       {cell}
                     </td>
                   ),

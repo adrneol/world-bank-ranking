@@ -29,8 +29,16 @@ export function historySeries(id) {
     decimals: derived ? 2 : displayDecimals,
     percentage: isPercentageUnit(unit),
     basis: subject === 'gdp_per_capita' && !derived ? unit + ' per person' : unit,
-    axis: annualRate ? 'annual-percentage' : JSON.stringify([subject, metric.priceBasis, metric.currencyBasis, metric.baseYear, unit]),
+    axis: annualRate || isPercentageUnit(unit) ? 'annual-percentage' : JSON.stringify([subject, metric.priceBasis, metric.currencyBasis, metric.baseYear, unit]),
   };
+}
+
+export function historyGrowthSeries(series) {
+  if (!METRICS[series.metricKey]?.historyGrowth || series.derived) return null;
+  if (series.id === 'total_constant') return historySeries(REAL_GROWTH_ID);
+  const label = series.label + ' growth';
+  return { ...series, id: 'growth:' + series.id, label, name: label,
+    unit: 'annual %', basis: 'annual %', axis: 'annual-percentage', derived: true, percentage: true, decimals: 2 };
 }
 
 export function relatedHistorySeries(primary) {

@@ -88,10 +88,30 @@ test('stale lock recovery frees a crashed holder', async () => {
   const repository = await import('../src/db/repository.js');
   const { recoverRefreshLock } = await import('../src/wb/ingest.js');
 
-  assert.equal(await repository.acquireRefreshLock(db, { holder: 'crashed-process' }), true);
+  const interrupted = await repository.startFetchRun(db, { trigger: 'test' });
+  assert.equal(await repository.acquireRefreshLock(db, { holder: 'crashed-process', runId: interrupted }), true);
   // Simulate the crash: in-memory flag is gone (new process), SQLite row stuck.
   const recovered = await recoverRefreshLock(db, 'test recovery');
   assert.equal(recovered.previous.holder, 'crashed-process');
+  assert.equal((await repository.getLatestFetchRun(db, { status: null })).status, 'failed');
+  assert.equal((await repository.getLatestFetchRun(db, { status: 'success' })), null);
   assert.equal(await repository.acquireRefreshLock(db, { holder: 'next' }), true);
   await repository.releaseRefreshLock(db);
+});
+
+test('an unexpired cross-process lease is preserved and an old holder cannot release its successor', async () => {
+  const { db } = await createMemoryTestDb();
+  const repo=await import('../src/db/repository.js');
+  const {recoverAbandonedRefreshLock,REFRESH_LOCK_LEASE_MS}=await import('../src/wb/ingest.js');
+  try {
+    assert.equal(await repo.acquireRefreshLock(db,{holder:'remote-owner'}),true);
+    assert.equal((await recoverAbandonedRefreshLock(db,{local:false})).skipped,true);
+    assert.equal(await repo.renewRefreshLock(db,'remote-owner'),true);
+    const expired=await recoverAbandonedRefreshLock(db,{local:false,now:Date.now()+REFRESH_LOCK_LEASE_MS+1000});
+    assert.equal(expired.skipped,false);
+    assert.equal(await repo.acquireRefreshLock(db,{holder:'new-owner'}),true);
+    await repo.releaseRefreshLock(db,'remote-owner');
+    assert.equal((await repo.refreshLockStatus(db)).holder,'new-owner');
+    await repo.releaseRefreshLock(db,'new-owner');
+  } finally { db.close(); }
 });

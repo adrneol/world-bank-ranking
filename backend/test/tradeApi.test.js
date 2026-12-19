@@ -99,6 +99,19 @@ test('Exports total 2004→2014 is inclusive (11 obs) and average = total/11', a
   assert.equal(t.observed[0].focus.rank, a.observed[0].focus.rank);
 });
 
+test('Running export totals reconcile with every included raw year and the selected endpoint', async () => {
+  const db = getDb();
+  const result = await buildTradeMovement(db, { metricKey:'exports_current', basis:'exp_period_total', yearA:2004, yearMid:2014, yearB:2024, focusIso3:'IND', annual:true });
+  const raw = (await db.execute("SELECT o.year,o.value FROM observations o JOIN indicators i ON i.id=o.indicator_id WHERE i.metric_key='exports_current' AND o.country_id='IND' AND o.year BETWEEN 2004 AND 2024 ORDER BY o.year")).rows;
+  for (const point of result.annualSeries.observed) {
+    const expected = raw.filter(row=>row.year<=point.year).reduce((total,row)=>total+row.value,0);
+    assert.ok(Math.abs(point.value-expected) <= Math.max(1,Math.abs(expected))*1e-12);
+    assert.equal(point.referenceYear,2004);
+  }
+  assert.equal(result.annualSeries.observed.at(-1).value,result.observed.at(-1).focus.value);
+  assert.equal(result.annualSeries.common.at(-1).benchmark,result.likeForLike.at(-1).focus.benchmark);
+});
+
 test('Trade LFL: total needs full 2004..2024 span; CAGR needs endpoints+positive starts', async () => {
   const db = getDb();
   const t = await buildTradeMovement(db, { metricKey: 'exports_current', basis: 'exp_period_total', yearA: 2004, yearB: 2024, yearMid: 2014, focusIso3: 'IND' });

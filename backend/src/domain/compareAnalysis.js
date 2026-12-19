@@ -190,6 +190,21 @@ export const COMPARE_ANALYSES = Object.freeze({
 /** Ordered operation ids (stable UI ordering). */
 export const COMPARE_ANALYSIS_IDS = Object.freeze(Object.keys(COMPARE_ANALYSES));
 
+/** Validate annual outputs against the already computed interval endpoints. */
+export function annualCompareMatchesEndpoints(intervals = []) {
+  const plotted = intervals.filter(interval => Array.isArray(interval.annual));
+  for (const { start, end, annual } of plotted) {
+    if (annual.length !== end - start + 1 || annual.some((point, offset) =>
+      point.year !== start + offset || [point.a, point.b].some(value => value !== null && !Number.isFinite(value)))) return false;
+  }
+  return intervals.every(interval => {
+    const curve = plotted.find(point => point.start === interval.start && point.end >= interval.end);
+    if (!curve) return true;
+    const point = curve.annual[interval.end - curve.start];
+    return ['a', 'b'].every(slot => point[slot] === (interval[slot]?.computable ? interval[slot].value : null));
+  });
+}
+
 /** Inclusive integer range [from, to]. */
 function inclusiveRange(from, to) {
   const out = [];

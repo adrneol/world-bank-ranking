@@ -37,6 +37,7 @@ export const YOY_NA_REASONS = Object.freeze({
   BOTH_ZERO: 'both_years_zero',
   BOTH_MISSING: 'both_years_missing',
   NON_FINITE_VALUE: 'non_finite_value',
+  NON_FINITE_RESULT: 'non_finite_result',
   // Same code string as the generic transform layer's SIGN_CHANGE so every
   // route agrees on one vocabulary for sign changes.
   SIGN_CHANGE: 'sign_change_across_endpoints',
@@ -56,6 +57,8 @@ export const YOY_NA_DESCRIPTIONS = Object.freeze({
     'Neither year has a stored World Bank observation.',
   [YOY_NA_REASONS.NON_FINITE_VALUE]:
     'At least one of the two stored values was not a finite number, so no percentage can be calculated.',
+  [YOY_NA_REASONS.NON_FINITE_RESULT]:
+    'The percentage change exceeds the supported numeric range.',
   [YOY_NA_REASONS.SIGN_CHANGE]:
     'The current year value and the previous year value have different signs, so an ordinary percentage change would be misleading.',
 });
@@ -81,8 +84,8 @@ export function computeYoy({ current, previous }) {
   if (prevMissing) return notAvailable(YOY_NA_REASONS.PREVIOUS_MISSING);
   if (curMissing) return notAvailable(YOY_NA_REASONS.CURRENT_MISSING);
 
-  const cur = Number(current);
-  const prev = Number(previous);
+  const cur = current;
+  const prev = previous;
   if (!Number.isFinite(cur) || !Number.isFinite(prev)) {
     return notAvailable(YOY_NA_REASONS.NON_FINITE_VALUE);
   }
@@ -106,8 +109,10 @@ export function computeYoy({ current, previous }) {
   // is not a sign change (-100% is defined).
   if (cur < 0) return notAvailable(YOY_NA_REASONS.SIGN_CHANGE);
 
+  const yoyPercent = ((cur / prev) - 1) * 100;
+  if (!Number.isFinite(yoyPercent)) return notAvailable(YOY_NA_REASONS.NON_FINITE_RESULT);
   return {
-    yoyPercent: ((cur / prev) - 1) * 100,
+    yoyPercent,
     reason: null,
     description: null,
     computable: true,
@@ -142,7 +147,7 @@ export function computeYoyFromMap(yearToValue, year) {
 export function buildYoySeries(observations, startYear, endYear) {
   const byYear = new Map();
   for (const obs of observations ?? []) {
-    byYear.set(Number(obs.year), Number(obs.value));
+    byYear.set(Number(obs.year), obs.value ?? null);
   }
 
   const series = [];

@@ -315,8 +315,8 @@ export const api = {
   // analytical fields as /api/india/gdp-ranking, which remains as an alias.
   focusYearly: ({ startYear, endYear, country, subject } = {}, options) =>
     get('/api/focus/yearly', { startYear, endYear, country, subject }, options),
-  focusHistory: ({ startYear, endYear, country, series } = {}, options) =>
-    get('/api/focus/history', { startYear, endYear, country, series: [...new Set(series ?? [])].sort().join(',') }, options),
+  focusHistory: ({ startYear, endYear, country, series, includeGrowth } = {}, options) =>
+    get('/api/focus/history', { startYear, endYear, country, series: [...new Set(series ?? [])].sort().join(','), growth: includeGrowth ? 1 : undefined }, options),
   ranking: ({ indicator, year, page, pageSize, search, country } = {}, options) =>
     get('/api/ranking', { indicator, year, page, pageSize, search, country }, options),
   rankVerify: ({ indicator, year, country, neighbors } = {}, options) =>
@@ -327,7 +327,7 @@ export const api = {
     get('/api/yoy-ranking/verify', { indicator, year, country, neighbors }, options),
   coverage: ({ year, country, fromYear, toYear, indicator, subject } = {}, options) =>
     get('/api/coverage', { year, country, fromYear, toYear, indicator, subject }, options),
-  comparisonLevel: ({ indicator, yearA, yearB, yearMid, country, detail, mode } = {}, options) =>
+  comparisonLevel: ({ indicator, yearA, yearB, yearMid, country, detail, mode, annual } = {}, options) =>
     get(
       '/api/comparison/level',
       {
@@ -339,6 +339,7 @@ export const api = {
           : {}),
         country,
         detail,
+        ...(annual ? { annual: 1 } : {}),
         ...(mode !== undefined && mode !== null && String(mode).trim() !== '' ? { mode } : {}),
       },
       options,
@@ -361,7 +362,7 @@ export const api = {
   periodSummary: ({ indicator, startYear, endYear, operation, country } = {}, options) =>
     get('/api/periods/summary', { indicator, startYear, endYear, operation, country }, options),
   // Canonical Prices movement (8 metric-specific bases; backend-authoritative).
-  pricesMovement: ({ indicator, metric, basis, yearA, yearB, yearMid, country, groupType, group } = {}, options) =>
+  pricesMovement: ({ indicator, metric, basis, yearA, yearB, yearMid, country, annual } = {}, options) =>
     get(
       '/api/movement/prices',
       {
@@ -371,14 +372,12 @@ export const api = {
         yearB,
         ...(yearMid !== undefined && yearMid !== null && String(yearMid).toLowerCase() !== 'none' ? { yearMid } : {}),
         country,
-        ...(groupType ? { groupType } : {}),
-        ...(group ? { group } : {}),
+        ...(annual ? { annual: 1 } : {}),
       },
       options,
     ),
-  priceGroups: (options) => get('/api/prices/country-groups', {}, options),
   // Canonical Trade movement (4+4 metric-specific bases; backend-authoritative).
-  tradeMovement: ({ indicator, metric, basis, yearA, yearB, yearMid, country, groupType, group } = {}, options) =>
+  tradeMovement: ({ indicator, metric, basis, yearA, yearB, yearMid, country, annual } = {}, options) =>
     get(
       '/api/movement/trade',
       {
@@ -388,14 +387,12 @@ export const api = {
         yearB,
         ...(yearMid !== undefined && yearMid !== null && String(yearMid).toLowerCase() !== 'none' ? { yearMid } : {}),
         country,
-        ...(groupType ? { groupType } : {}),
-        ...(group ? { group } : {}),
+        ...(annual ? { annual: 1 } : {}),
       },
       options,
     ),
-  tradeGroups: (options) => get('/api/trade/country-groups', {}, options),
   // Canonical Capital Flow movement (3+3 ranked bases; backend-authoritative).
-  capitalMovement: ({ indicator, metric, basis, yearA, yearB, yearMid, country, groupType, group } = {}, options) =>
+  capitalMovement: ({ indicator, metric, basis, yearA, yearB, yearMid, country, annual } = {}, options) =>
     get(
       '/api/movement/capital',
       {
@@ -405,14 +402,12 @@ export const api = {
         yearB,
         ...(yearMid !== undefined && yearMid !== null && String(yearMid).toLowerCase() !== 'none' ? { yearMid } : {}),
         country,
-        ...(groupType ? { groupType } : {}),
-        ...(group ? { group } : {}),
+        ...(annual ? { annual: 1 } : {}),
       },
       options,
     ),
-  capitalGroups: (options) => get('/api/capital/country-groups', {}, options),
   // Canonical Exchange Rate movement (3 bases; backend-authoritative).
-  fxMovement: ({ indicator, metric, basis, yearA, yearB, yearMid, country, groupType, group } = {}, options) =>
+  fxMovement: ({ indicator, metric, basis, yearA, yearB, yearMid, country, annual } = {}, options) =>
     get(
       '/api/movement/fx',
       {
@@ -422,14 +417,12 @@ export const api = {
         yearB,
         ...(yearMid !== undefined && yearMid !== null && String(yearMid).toLowerCase() !== 'none' ? { yearMid } : {}),
         country,
-        ...(groupType ? { groupType } : {}),
-        ...(group ? { group } : {}),
+        ...(annual ? { annual: 1 } : {}),
       },
       options,
     ),
-  fxGroups: (options) => get('/api/fx/country-groups', {}, options),
   // Canonical External Sector movement (3/3/4 bases; backend-authoritative).
-  externalMovement: ({ indicator, metric, basis, yearA, yearB, yearMid, country, groupType, group } = {}, options) =>
+  externalMovement: ({ indicator, metric, basis, yearA, yearB, yearMid, country, annual } = {}, options) =>
     get(
       '/api/movement/external',
       {
@@ -439,14 +432,12 @@ export const api = {
         yearB,
         ...(yearMid !== undefined && yearMid !== null && String(yearMid).toLowerCase() !== 'none' ? { yearMid } : {}),
         country,
-        ...(groupType ? { groupType } : {}),
-        ...(group ? { group } : {}),
+        ...(annual ? { annual: 1 } : {}),
       },
       options,
     ),
-  externalGroups: (options) => get('/api/external/country-groups', {}, options),
   // Canonical Population movement (3 bases; backend-authoritative).
-  populationMovement: ({ indicator, metric, basis, yearA, yearB, yearMid, country, groupType, group } = {}, options) =>
+  populationMovement: ({ indicator, metric, basis, yearA, yearB, yearMid, country, annual } = {}, options) =>
     get(
       '/api/movement/population',
       {
@@ -456,12 +447,10 @@ export const api = {
         yearB,
         ...(yearMid !== undefined && yearMid !== null && String(yearMid).toLowerCase() !== 'none' ? { yearMid } : {}),
         country,
-        ...(groupType ? { groupType } : {}),
-        ...(group ? { group } : {}),
+        ...(annual ? { annual: 1 } : {}),
       },
       options,
     ),
-  populationGroups: (options) => get('/api/population/country-groups', {}, options),
   dataStatus: (options) => get('/api/data-status', {}, { ...options, passive: true }),
   integrity: (options) => get('/api/integrity', {}, options),
   // Default-country geolocation (Phase 3 UX default only): resolves the

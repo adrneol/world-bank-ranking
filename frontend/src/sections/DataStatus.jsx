@@ -81,7 +81,8 @@ export default function DataStatus({ onRefreshed, observedStatus }) {
   const fetchedAt=useRef(0);
   const { data:requestedData, loading, error, retry } = useApi(
     async (signal) => { const data=await api.dataStatus({ signal, timeoutMs: STATUS_TIMEOUT_MS, recover: true }); fetchedAt.current=performance.now(); return data; },
-    `datastatus:${pollToken}`,
+    'datastatus',
+    { refreshKey: pollToken, keepPrevious: true },
   );
   const data=observedStatus?.receivedAt>fetchedAt.current?observedStatus.data:requestedData;
   const bumpPoll = () => setPollToken(t => t + 1);
@@ -260,7 +261,7 @@ export default function DataStatus({ onRefreshed, observedStatus }) {
     }
   }
 
-  const lastRunFailed = data?.lastRun?.status === 'failed' || data?.latestRuns?.[0]?.status === 'failed';
+  const lastRunFailed = ['failed', 'partial'].includes(data?.lastRun?.status) || ['failed', 'partial'].includes(data?.latestRuns?.[0]?.status);
   // Public UI must never offer an action that predictably fails: when the
   // backend requires an admin token, manual refresh is administrators-only.
   const refreshOpen = data ? !data.refreshRequiresAuth : false;
@@ -314,8 +315,8 @@ export default function DataStatus({ onRefreshed, observedStatus }) {
             <div>
               <dt>Dataset</dt>
               <dd>
-                {data.empty ? 'Empty — no observations stored' : `${data.observations} observations stored`}
-                {data.fresh ? ' (fresh)' : ' (stale)'}
+                {data.empty ? 'Empty — no observations stored' : `${Number(data.observations).toLocaleString('en-US')} observations stored`}
+                {!data.empty ? data.fresh ? ' (check within TTL)' : ' (check due)' : null}
               </dd>
             </div>
             <div>
@@ -390,6 +391,7 @@ export default function DataStatus({ onRefreshed, observedStatus }) {
             <p className="status status-loading" role="status">
               Refresh in progress{data.progress?.stage ? ` — ${data.progress.stage}` : ''}. Current data remain
               available below; duplicate refreshes are blocked.
+              {data.progress?.sourceRetry ? <> World Bank source retry {data.progress.sourceRetry.attempt} of {data.progress.sourceRetry.maxRetries}{data.progress.sourceRetry.reason==='source_timeout' ? ' after a source timeout' : ' after temporary source unavailability'}.</> : null}
             </p>
           ) : null}
           {showRefreshPanel ? (
@@ -448,6 +450,9 @@ export default function DataStatus({ onRefreshed, observedStatus }) {
                   {polling && activeKeys.length ? <progress aria-label="Indicator checks completed" value={doneCount} max={activeKeys.length}>
                     {doneCount} / {activeKeys.length}
                   </progress> : null}
+                  {data.lastRefresh?.summary?.timing && !inProgress ? <p className="footnote">
+                    Source requests (including retries): {data.lastRefresh.summary.timing.sourceRequests} · preparation: {formatDurationMsValue(data.lastRefresh.summary.timing.preparationMs)} · publication before commit: {formatDurationMsValue(data.lastRefresh.summary.timing.publicationMs)}
+                  </p> : null}
                   {refreshOutcomeText ? (
                     <p className="refresh-count">Last run: {refreshOutcomeText}</p>
                   ) : null}

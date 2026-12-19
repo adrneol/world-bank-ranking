@@ -265,6 +265,7 @@ export async function buildFullYoyRanking(db, options = {}) {
       matches: searchMatches,
     },
     focus: focusRow ? decorate(focusRow) : null,
+    focusContext: focusRow ? neighborWindow(ranked, focusRow.rank, Math.min(5, config.neighborsDefault)).rows.map(decorate) : [],
     columns: ['rank', 'country', 'iso3', 'previousValue', 'currentValue', 'yoyPercent'],
     source: sourceAttribution(),
     notes: [

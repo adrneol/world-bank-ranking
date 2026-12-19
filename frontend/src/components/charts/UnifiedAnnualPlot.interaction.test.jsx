@@ -4,10 +4,11 @@ import { afterEach, expect, it, vi } from 'vitest';
 import UnifiedAnnualPlot from './UnifiedAnnualPlot.jsx';
 
 let cleanup;
-afterEach(() => { cleanup?.(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup?.(); cleanup = undefined; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 it('inspects a partly visible year whose centre is outside the scrolled viewport', () => {
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(100);
-  vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { callback(); return 1; });
+  let runFrame;
+  vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { runFrame = callback; return 1; });
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -20,8 +21,61 @@ it('inspects a partly visible year whose centre is outside the scrolled viewport
   vi.spyOn(strip, 'getBoundingClientRect').mockReturnValue({ left: -16 });
   scroller.scrollLeft = 16;
   act(() => scroller.dispatchEvent(new Event('scroll', { bubbles: true })));
+  act(() => runFrame());
+  expect(container.querySelector('.annual-timeline text').getAttribute('visibility')).toBe('hidden');
   act(() => strip.dispatchEvent(new MouseEvent('click', { clientX: 1, bubbles: true })));
   expect(container.querySelector('.annual-tooltip')?.textContent).toContain('2000');
+});
+
+it('batches scroll updates and cleans up the scrollport observer and inspection listener', () => {
+  const observe = vi.fn();
+  const disconnect = vi.fn();
+  vi.stubGlobal('ResizeObserver', class { observe = observe; disconnect = disconnect; });
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(100);
+  const request = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(17);
+  const cancel = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+  const listen = vi.spyOn(document, 'addEventListener');
+  const unlisten = vi.spyOn(document, 'removeEventListener');
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  const years = [2020, 2021, 2022, 2023, 2024];
+  const regions = [{ id: 'values', unit: 'current US$', series: [{ id: 'gdp', label: 'GDP', values: [1, 5, null, 2, 3] }] }];
+  const render = (domainMode, labels = years) => act(() => root.render(<UnifiedAnnualPlot years={labels} regions={regions} domainMode={domainMode} />));
+  cleanup = () => { act(() => root.unmount()); container.remove(); };
+  render('auto', []);
+  expect(observe).not.toHaveBeenCalled();
+  render('auto');
+  const scroll = container.querySelector('.annual-plot-scroll');
+  expect(observe).toHaveBeenCalledExactlyOnceWith(scroll);
+  act(() => {
+    scroll.scrollLeft = 10;
+    scroll.dispatchEvent(new Event('scroll'));
+    scroll.scrollLeft = 20;
+    scroll.dispatchEvent(new Event('scroll'));
+  });
+  expect(request).toHaveBeenCalledTimes(1);
+  render('fixed');
+  expect(observe).toHaveBeenCalledTimes(1);
+  act(() => scroll.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true })));
+  const pointerListeners = listen.mock.calls.filter(([event]) => event === 'pointerdown');
+  expect(pointerListeners).toHaveLength(1);
+  render('fixed', []);
+  expect(disconnect).toHaveBeenCalledTimes(1);
+  expect(cancel).toHaveBeenCalledExactlyOnceWith(17);
+  expect(unlisten).toHaveBeenCalledWith(...pointerListeners[0]);
+});
+it('uses a labelled common multiplier when finite opposite-sign extremes exceed the tick rail', () => {
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(320);
+  const container=document.body.appendChild(document.createElement('div'));
+  const root=createRoot(container);
+  const regions=[{id:'extreme',unit:'current international $',decimals:2,series:[{id:'values',label:'Values',values:[-Number.MAX_VALUE,0,Number.MAX_VALUE]}]}];
+  act(()=>root.render(<UnifiedAnnualPlot years={[2020,2021,2022]} regions={regions} type="bar" domainMode="fixed" />));
+  cleanup=()=>{act(()=>root.unmount());container.remove();};
+  const ticks=[...container.querySelectorAll('.annual-axis-region text')].map(node=>node.lastChild.textContent);
+  expect(ticks.length).toBeGreaterThan(1);
+  expect(ticks.every(tick=>tick.length>0&&tick.length<=8&&!/[eE]/.test(tick)), JSON.stringify(ticks)).toBe(true);
+  expect(new Set(ticks).size).toBe(ticks.length);
+  expect(container.querySelector('.annual-axis-unit').textContent).toContain('×10');
 });
 it('dismisses inspected values by Close, outside pointer, Escape and changed chart state', () => {
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(400);

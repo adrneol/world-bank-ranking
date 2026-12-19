@@ -262,17 +262,17 @@ test('g. stale/fresh boundary follows cache age against the configured TTL', asy
     const base = new Date(lastSuccessAt).getTime();
     const hour = 3_600_000;
 
-    const justUnder = await getCacheStatus(db, { ttlHours: 24, now: base + 24 * hour - 1000 });
-    assert.equal(justUnder.fresh, true, '23:59:59 stays fresh');
-    assert.equal(justUnder.refreshDue, false);
-
-    const exact = await getCacheStatus(db, { ttlHours: 24, now: base + 24 * hour });
-    assert.equal(exact.fresh, false, 'exactly 24:00:00 is due (strict < comparison)');
-    assert.equal(exact.refreshDue, true);
-
-    const over = await getCacheStatus(db, { ttlHours: 24, now: base + 25 * hour });
-    assert.equal(over.refreshDue, true);
-    assert.ok(over.ageHours > 24 && over.ageHours < 26, 'age derives from retrieval time, not wall clock drift');
+    for (const ttlHours of [1, 12, 24, 48]) {
+      const justUnder = await getCacheStatus(db, { ttlHours, now: base + ttlHours * hour - 1000 });
+      assert.equal(justUnder.ttlHours, ttlHours);
+      assert.equal(justUnder.fresh, true);
+      assert.equal(justUnder.refreshDue, false);
+      const exact = await getCacheStatus(db, { ttlHours, now: base + ttlHours * hour });
+      assert.equal(exact.refreshDue, true);
+      const over = await getCacheStatus(db, { ttlHours, now: base + ttlHours * hour + 1000 });
+      assert.equal(over.refreshDue, true);
+      assert.ok(over.ageHours > ttlHours);
+    }
   } finally {
     db.close();
   }

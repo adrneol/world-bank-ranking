@@ -12,6 +12,7 @@ import test from 'node:test';
 import {
   GROWTH_REASONS,
   buildGrowthComparison,
+  growthTrajectory,
   peerAverageGrowth,
   verifyGrowthComparison,
 } from '../src/domain/growthComparison.js';
@@ -32,6 +33,32 @@ function approx(actual, expected, eps = 1e-9) {
 /** Spec §45 fixture: India +50%, A +20%, B +30%. */
 const baseA = () => [lvl('IND', 1000, 'India'), lvl('AAA', 1000), lvl('BBB', 1000)];
 const baseB = () => [lvl('IND', 1500, 'India'), lvl('AAA', 1200), lvl('BBB', 1300)];
+
+test('annual endpoint curves preserve the reference, fixed cohort, and percentage identities', () => {
+  const rows = new Map([
+    [2020, [lvl('IND', 100), lvl('AAA', 200), lvl('BBB', 100)]],
+    [2021, [lvl('IND', 110), lvl('AAA', 220)]],
+    [2022, [lvl('IND', 120), lvl('AAA', 240), lvl('BBB', 150)]],
+    [2023, [lvl('IND', 150), lvl('AAA', 260), lvl('BBB', 160)]],
+  ]);
+  const result = buildGrowthComparison({
+    rowsA: rows.get(2020), rowsMid: rows.get(2022), rowsB: rows.get(2023),
+    yearA: 2020, yearMid: 2022, yearB: 2023, focusIso3: 'IND',
+  });
+  const { AB, MB } = growthTrajectory(result, rows);
+  approx(AB[1].focus, 10);
+  approx(AB[1].observed, 10);
+  assert.equal(AB[1].observedCount, 1);
+  assert.equal(AB[1].common, null, 'the missing member must not quietly change the fixed cohort');
+  assert.equal(AB[1].commonCount, 1);
+  approx(AB[2].common, 35);
+  approx(AB[3].focus, 50);
+  approx(MB[1].focus, 25);
+  const intervals = result.intervals;
+  approx(intervals.AB.absoluteChange, 50);
+  approx(intervals.AM.absoluteChange + intervals.MB.absoluteChange, 50);
+  approx((1 + intervals.AM.indiaGrowthPercent / 100) * (1 + intervals.MB.indiaGrowthPercent / 100), 1.5);
+});
 
 test('formula: hand-calculated growth percentages and absolute changes', () => {
   const c = buildGrowthComparison({ rowsA: baseA(), rowsMid: null, rowsB: baseB(), focusIso3: 'IND', yearA: 2004, yearMid: null, yearB: 2024 });

@@ -8,11 +8,16 @@ export const REAL_GROWTH_ID = 'real_gdp_growth';
 export const MAX_HISTORY_YEARS = 100;
 export const MAX_HISTORY_SERIES = 8;
 
-function historyError(message, code) {
-  return Object.assign(new Error(message), { httpStatus: 400, code });
+export function supportsHistoryGrowth(metric) {
+  return metric?.frequency === 'ANNUAL' && ['LEVEL', 'FLOW', 'INDEX'].includes(metric.observationType) &&
+    ['POSITIVE_ONLY', 'NON_NEGATIVE'].includes(metric.signDomain) && metric.validChangeTypes.includes('YOY');
 }
 
-export async function buildFocusHistory(db, { country = FOCUS_COUNTRY.iso3, series, startYear, endYear }) {
+function historyError(message, code, httpStatus = 400) {
+  return Object.assign(new Error(message), { httpStatus, code });
+}
+
+export async function buildFocusHistory(db, { country = FOCUS_COUNTRY.iso3, series, startYear, endYear, includeGrowth = false }) {
   if (!Number.isInteger(startYear) || !Number.isInteger(endYear) || startYear < 1960
       || endYear > calendarYear() + 1 || startYear > endYear
       || endYear - startYear + 1 > MAX_HISTORY_YEARS) {
@@ -26,8 +31,14 @@ export async function buildFocusHistory(db, { country = FOCUS_COUNTRY.iso3, seri
     throw historyError('Choose a valid economy ISO3 code.', 'INVALID_COUNTRY');
   }
   const ids = [...new Set(series)].sort();
-  const needsPredecessor = ids.includes(REAL_GROWTH_ID);
-  const metricKeys = [...new Set(ids.map((id) => id === REAL_GROWTH_ID ? 'total_constant' : id))];
+  const growthMetrics = new Map(ids.includes(REAL_GROWTH_ID) ? [[REAL_GROWTH_ID, 'total_constant']] : []);
+  if (includeGrowth) {
+    for (const id of ids) {
+      if (supportsHistoryGrowth(METRICS[id])) growthMetrics.set(id === 'total_constant' ? REAL_GROWTH_ID : `growth:${id}`, id);
+    }
+  }
+  const metricKeys = [...new Set(ids.map((id) => growthMetrics.get(id) ?? id))];
+  const growthKeys = new Set(growthMetrics.values());
 
   // Capture one committed snapshot on the already selected serving handle.
   // No refresh, writes or shared cross-target cache are involved.
@@ -40,7 +51,7 @@ export async function buildFocusHistory(db, { country = FOCUS_COUNTRY.iso3, seri
     if (!focus || focus.is_aggregate) {
       throw historyError('Choose an eligible economy for country history.', 'INVALID_COUNTRY');
     }
-    rows = await getFocusHistoryRows(tx, country, metricKeys, startYear, endYear, needsPredecessor);
+    rows = await getFocusHistoryRows(tx, country, metricKeys, startYear, endYear, [...growthKeys]);
     const state = await getDatasetState(tx);
     const run = state ? null : await getLatestFetchRun(tx);
     generation = { contentVersion: state?.contentVersion ?? null, runId: state?.updatedRunId ?? run?.id ?? null };
@@ -50,16 +61,23 @@ export async function buildFocusHistory(db, { country = FOCUS_COUNTRY.iso3, seri
 
   const byMetric = new Map(metricKeys.map((key) => [key, new Map()]));
   for (const row of rows) {
-    // A registry mismatch cannot be attributed to the requested WDI series.
-    if (row.code === METRICS[row.metricKey].indicatorCode) byMetric.get(row.metricKey).set(row.year, row);
+    const observations = byMetric.get(row.metricKey);
+    const firstYear = startYear - Number(growthKeys.has(row.metricKey));
+    if (!observations || row.code !== METRICS[row.metricKey]?.indicatorCode ||
+        !Number.isInteger(row.year) || row.year < firstYear || row.year > endYear || observations.has(row.year) ||
+        (row.value != null && !Number.isFinite(row.value)) ||
+        (row.valueRaw != null && (!String(row.valueRaw).trim() || Number(row.valueRaw) !== row.value))) {
+      throw historyError('Stored history could not be verified for the requested indicator and years.', 'HISTORY_INTEGRITY_FAILED', 500);
+    }
+    observations.set(row.year, row);
   }
 
   const annualYears = Array.from({ length: endYear - startYear + 1 }, (_, index) => startYear + index);
-  const results = ids.map((id) => {
-    const derived = id === REAL_GROWTH_ID;
-    const metric = METRICS[derived ? 'total_constant' : id];
+  const results = [...new Set([...ids, ...growthMetrics.keys()])].map((id) => {
+    const derived = growthMetrics.has(id);
+    const metric = METRICS[growthMetrics.get(id) ?? id];
     const observations = byMetric.get(metric.key);
-    const growth = derived ? buildYoySeries([...observations.values()], startYear, endYear) : null;
+    const growth = derived ? buildYoySeries([...observations.values()].filter(row => row.value != null), startYear, endYear) : null;
     const points = annualYears.map((year, index) => {
       const row = observations.get(year);
       const value = derived ? growth[index].yoyPercent : row?.value ?? null;
@@ -76,7 +94,8 @@ export async function buildFocusHistory(db, { country = FOCUS_COUNTRY.iso3, seri
       id, metricKey: metric.key, indicatorCode: metric.indicatorCode,
       unit: derived ? 'annual %' : metric.unitLong ?? metric.unit,
       derived,
-      ...(derived ? { method: 'Year-over-year percentage change in constant 2015 US$ GDP' } : {}),
+      ...(derived ? { method: id === REAL_GROWTH_ID ? 'Year-over-year percentage change in constant 2015 US$ GDP'
+        : `Year-over-year percentage change in ${metric.label} (${metric.unitLong ?? metric.unit})` } : {}),
       points,
     };
   });

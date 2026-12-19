@@ -22,6 +22,7 @@ import { formatAnnualReadout, formatTickValue, isPercentageUnit } from './chartF
 import ChartLegend from './ChartLegend.jsx';
 import { AnnualPercentagePattern } from './AnnualSeriesMarker.jsx';
 import { useIsNarrowChart } from '../../hooks/useMediaQuery.js';
+import { SeriesFocusControl } from './ChartControls.jsx';
 
 export default function BarComparisonChart({ entries = [], series = null, unit = null, decimals = 0, formatTooltip = null, tickUnit = unit, height = null, scrollable = false }) {
   const narrow = useIsNarrowChart();
@@ -29,6 +30,7 @@ export default function BarComparisonChart({ entries = [], series = null, unit =
   const chart = useRef(null);
   const [dismissed, setDismissed] = useState(false);
   const [pinned, setPinned] = useState(false);
+  const [focusChoice, setFocusChoice] = useState('all');
   const inspectionKey = JSON.stringify([entries, series, unit]);
   useEffect(() => {
     const outside = event => {
@@ -48,6 +50,7 @@ export default function BarComparisonChart({ entries = [], series = null, unit =
   // Two shapes: single-series entries [{name, value}] or grouped rows
   // [{x, a, b}] with series [{key, label}] for A-vs-B comparisons.
   const isGrouped = Array.isArray(series) && series.length > 0;
+  const focused = isGrouped && series.some(item => item.key === focusChoice) ? focusChoice : 'all';
   const single = isGrouped ? [] : toBarEntries(entries);
   const rows = isGrouped ? entries : single;
   if (rows.length === 0) return null;
@@ -55,10 +58,11 @@ export default function BarComparisonChart({ entries = [], series = null, unit =
   const percentage = isPercentageUnit(unit);
   const fillFor = index => percentage ? `url(#${pattern}-${index % fills.length})` : fills[index % fills.length];
   const legendItems = isGrouped
-    ? series.map((s, i) => ({ label: s.label ?? s.key, color: fills[i % fills.length], percentage }))
+    ? series.flatMap((s, i) => focused === 'all' || focused === s.key ? [{ label: s.label ?? s.key, color: fills[i % fills.length], percentage }] : [])
     : null;
   return (
     <>
+      {isGrouped ? <SeriesFocusControl series={series} value={focused} onChange={setFocusChoice} /> : null}
       <div ref={chart} data-inspection={pinned ? 'pinned' : 'hover'} data-dismissed={dismissed} onClick={event => { if (!event.target.closest('button')) { setDismissed(false); setPinned(true); } }} onPointerMove={event => { if (event.pointerType === 'mouse' && !pinned && !event.target.closest('button')) setDismissed(false); }}
         onPointerLeave={event => { if (event.pointerType === 'mouse' && !pinned) setDismissed(true); }}
         onKeyDown={event => { if (event.key === 'Escape') { setDismissed(true); setPinned(false); } else if (event.key.startsWith('Arrow')) setDismissed(false); }}
@@ -87,6 +91,8 @@ export default function BarComparisonChart({ entries = [], series = null, unit =
               label={unit ? { value: unit, angle: -90, position: 'insideLeft', fontSize: 11, fill: CHART_COLORS.muted } : undefined}
             />
             <Tooltip
+              cursor={{ fill: CHART_COLORS.muted, fillOpacity: 0.08 }}
+              filterNull={false}
               trigger={pinned ? 'click' : 'hover'}
               active={dismissed ? false : undefined}
               wrapperStyle={{ pointerEvents: 'auto' }}
@@ -97,9 +103,9 @@ export default function BarComparisonChart({ entries = [], series = null, unit =
               contentStyle={chartTooltipStyle}
             />
             {isGrouped
-              ? series.map((s, i) => (
+              ? series.map((s, i) => (focused === 'all' || focused === s.key) ? (
                 <Bar key={s.key} dataKey={s.key} name={s.label ?? s.key} fill={fillFor(i)} maxBarSize={scrollable ? 32 : 44} isAnimationActive={false} />
-              ))
+              ) : null)
               : (
                 <Bar dataKey="value" name="Value" fill={fillFor(0)} maxBarSize={64} isAnimationActive={false} />
               )}

@@ -11,6 +11,7 @@
  */
 
 import { FOCUS_COUNTRY, METRICS } from '../config.js';
+import { projectAnnualUniverse, projectPeriodUniverse, rowsAtYear } from '../domain/universe.js';
 import {
   countCountryGroupsByColumn,
   getEligibleObservationsForYears,
@@ -262,13 +263,14 @@ export async function buildPopulationMovement(db, options = {}) {
   // below still reads the full span (its incompleteCount counts
   // interior-only entities, which is part of the API response).
   const annualYears = hasMid ? [S, M, E] : [S, E];
-  const rows = isAnnualPopulationBasis(basisId)
+  const annual = isAnnualPopulationBasis(basisId) && options.annual && E - S < 100;
+  const rows = isAnnualPopulationBasis(basisId) && !annual
     ? await getEligibleObservationsForYears(db, indicator.id, annualYears)
     : await getEligibleObservationsRange(db, indicator.id, S, E);
   const byIsoYear = indexByIsoYear(rows);
   const nameMap = new Map(rows.map((r) => [String(r.iso3).toUpperCase(), r.name]));
   const applyGroup = (isos) => (groupSet ? isos.filter((iso) => groupSet.members.has(String(iso).toUpperCase())) : isos);
-  const groupedIsos = applyGroup([...byIsoYear.keys()]);
+  const groupedIsos = annual ? applyGroup([...new Set(rows.filter(row => annualYears.includes(row.year)).map(row => row.iso3))]) : applyGroup([...byIsoYear.keys()]);
   const isAnnual = isAnnualPopulationBasis(basisId);
 
   if (isAnnual) {
@@ -293,7 +295,13 @@ export async function buildPopulationMovement(db, options = {}) {
       }
       return { ...buildPopulationSection({ values, focusIso3, basisId, requiredYears: [y], label: y, isYear: true, metric }), universe: 'like-for-like' };
     });
-    return { ...base, available: true, reason: null, kind: 'annual', observed, likeForLike, descriptive: null, verification: { passed: true, checks: [{ check: 'basis_formula_unchanged_across_universes', passed: true }] } };
+    return { ...base, available: true, reason: null, kind: 'annual', observed, likeForLike,
+      ...(annual ? { annualSeries: projectAnnualUniverse({
+        start: S, end: E, observed, likeForLike, common: lflIsos, focusIso3,
+        valuesAt: year => rowsAtYear(byIsoYear, applyGroup([...byIsoYear.keys()]), year),
+        benchmark: populationLeaveOneOut,
+      }) } : {}),
+      descriptive: null, verification: { passed: true, checks: [{ check: 'basis_formula_unchanged_across_universes', passed: true }] } };
   }
 
   const periods = hasMid
@@ -332,7 +340,15 @@ export async function buildPopulationMovement(db, options = {}) {
   return {
     ...base,
     available: true, reason: null, kind: 'period',
-    observed, likeForLike, likeForLikeUniverseSize: lflCandidate.length, descriptive: null,
+    observed, likeForLike,
+    ...(options.annual && E - S < 100 ? { annualSeries: projectPeriodUniverse({
+      start: S, end: E, observed, likeForLike, common: lflCandidate, focusIso3, boundary: 'endpoints',
+      valuesAt: year => groupedIsos.flatMap(iso => {
+        const result = computePopulationValue({ basisId, ym: byIsoYear.get(iso) ?? new Map(), startYear: S, endYear: year });
+        return result.missing ? [] : [{ iso3: iso, value: result.value }];
+      }), benchmark: populationLeaveOneOut,
+    }) } : {}),
+    likeForLikeUniverseSize: lflCandidate.length, descriptive: null,
     verification: { passed: true, checks: [{ check: 'basis_formula_unchanged_across_universes', passed: true }] },
   };
 }

@@ -223,6 +223,7 @@ function unavailable(transform, reason, metric, inputs) {
 }
 
 function available(transform, value, metric, inputs) {
+  if (!isValidNumber(value)) return unavailable(transform, TRANSFORM_NA_REASONS.NON_FINITE_VALUE, metric, inputs);
   const unit = outputUnitFor(metric, transform);
   return {
     transform,

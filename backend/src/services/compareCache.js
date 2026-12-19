@@ -92,20 +92,10 @@ export function compareCacheKey({
   yearB,
   yearC,
 } = {}) {
-  return [
-    'compare',
-    `content:${contentVersion ?? 'none'}`,
-    `sig:${signature?.rows ?? 0}:${signature?.minVintage ?? '-'}:${signature?.maxVintage ?? '-'}`,
-    `metric:${metricKey ?? ''}`,
-    `basis:${basis ?? ''}`,
-    `op:${operation ?? ''}`,
-    `mode:${mode ?? ''}`,
-    `a:${entityA ?? ''}`,
-    `b:${entityB ?? ''}`,
-    `la:${labelA ?? ''}`,
-    `lb:${labelB ?? ''}`,
-    `y:${yearA ?? ''}:${yearB ?? ''}:${yearC ?? ''}`,
-  ].join('|');
+  return `compare|content:${contentVersion ?? 'none'}|` + JSON.stringify([
+    signature ?? null, metricKey, basis, operation, mode,
+    entityA, entityB, labelA, labelB, yearA, yearB, yearC,
+  ]);
 }
 
 /**

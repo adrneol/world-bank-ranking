@@ -16,6 +16,7 @@
  */
 
 import { FOCUS_COUNTRY, METRICS } from '../config.js';
+import { projectAnnualUniverse, projectPeriodUniverse, rowsAtYear } from '../domain/universe.js';
 import {
   countCountryGroupsByColumn,
   getEligibleObservationsForYears,
@@ -335,7 +336,8 @@ export async function buildCapitalMovement(db, options = {}) {
   // multiset and order to the filtered range).
   const annualYears = hasMid ? [S, M, E] : [S, E];
   const isAnnual = isAnnualCapitalBasis(basisId);
-  const rows = isAnnual
+  const annual = options.annual && E - S < 100;
+  const rows = isAnnual && !annual
     ? await getEligibleObservationsForYears(db, indicator.id, annualYears)
     : await getEligibleObservationsRange(db, indicator.id, S, E);
   const fdiLevelRows = needLegs ? await getEligibleObservationsRange(db, fdiLevelIndicator.id, S + 1, E) : [];
@@ -351,7 +353,7 @@ export async function buildCapitalMovement(db, options = {}) {
 
   if (isAnnualCapitalBasis(basisId)) {
     const years = hasMid ? [S, M, E] : [S, E];
-    const grouped = applyGroup([...fdiByIsoYear.keys()].filter((iso) => years.some((y) => (fdiByIsoYear.get(iso) ?? new Map()).has(y))));
+    const grouped = applyGroup([...new Set(rows.filter(row => annualYears.includes(row.year)).map(row => row.iso3))]);
     const observed = years.map((y) => {
       const vals = grouped
         .filter((iso) => (fdiByIsoYear.get(iso) ?? new Map()).has(y))
@@ -363,7 +365,13 @@ export async function buildCapitalMovement(db, options = {}) {
       const vals = lflIsos.map((iso) => ({ iso3: iso, name: nameMap.get(iso) ?? null, value: fdiByIsoYear.get(iso).get(y) }));
       return { ...buildCapitalAnnualResult({ values: vals, focusIso3, basisId, year: y, metric }), universe: 'like-for-like' };
     });
-    return { ...base, available: true, reason: null, kind: 'annual', observed, likeForLike, descriptive: diagnosticFor(fdiByIsoYear, basisId, metricKey, focusIso3, hasMid ? [{ s: S, e: M }, { s: M, e: E }, { s: S, e: E }] : [{ s: S, e: E }]), verification: { passed: true, checks: [{ check: 'basis_formula_unchanged_across_universes', passed: true }] } };
+    return { ...base, available: true, reason: null, kind: 'annual', observed, likeForLike,
+      ...(annual ? { annualSeries: projectAnnualUniverse({
+        start: S, end: E, observed, likeForLike, common: lflIsos, focusIso3,
+        valuesAt: year => rowsAtYear(fdiByIsoYear, applyGroup([...fdiByIsoYear.keys()]), year),
+        benchmark: capitalLeaveOneOut,
+      }) } : {}),
+      descriptive: diagnosticFor(fdiByIsoYear, basisId, metricKey, focusIso3, hasMid ? [{ s: S, e: M }, { s: M, e: E }, { s: S, e: E }] : [{ s: S, e: E }]), verification: { passed: true, checks: [{ check: 'basis_formula_unchanged_across_universes', passed: true }] } };
   }
 
   const periods = hasMid
@@ -411,6 +419,12 @@ export async function buildCapitalMovement(db, options = {}) {
     kind: 'period',
     observed,
     likeForLike,
+    ...(options.annual && E - S < 100 ? { annualSeries: projectPeriodUniverse({
+      start: S, end: E, boundary: 'start_excluded',
+      valuesAt: year => computeCapitalPeriodValues({ basisId, fdiByIsoYear, ratioByIsoYear, gdpByIsoYear, candidateIsos: groupedIsos, startYear: S, endYear: year }).values,
+      benchmark: capitalLeaveOneOut,
+      observed, likeForLike, common: lflCandidate, focusIso3,
+    }) } : {}),
     likeForLikeUniverseSize: lflCandidate.length,
     descriptive: diagnosticFor(fdiByIsoYear, basisId, metricKey, focusIso3, periods),
     verification: { passed: true, checks: [{ check: 'basis_formula_unchanged_across_universes', passed: true }] },

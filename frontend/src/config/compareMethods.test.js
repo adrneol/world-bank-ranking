@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compareMethodOptions } from './metrics.js';
+import { compareMethodOptions, hydrateRegistry } from './metrics.js';
 
 describe('Compare method request mapping', () => {
   it('keeps the GDP source series separate from the selected Level operation', () => {
@@ -26,5 +26,18 @@ describe('Compare method request mapping', () => {
       operation: 'level',
       requestBasis: 'ca_annual_gdp',
     });
+  });
+
+  it('omits structurally unsupported CPI index levels while retaining endpoint changes', () => {
+    // The application receives these capabilities from /api/indicators;
+    // the static pre-bootstrap fallback only includes the original GDP metrics.
+    expect(hydrateRegistry({production:[{
+      key:'inflation_cpi_index',subject:'prices',label:'CPI index',observationType:'INDEX',rankingDirection:'NEUTRAL',
+      validChangeTypes:['ABSOLUTE','PERCENT','INDEX_POINT'],aggregation:'OFFICIAL_ONLY',comparisonCapability:['COUNTRY','OFFICIAL_AGGREGATE','CUSTOM_GROUP'],
+    }]})).toBe(true);
+    const options=compareMethodOptions('inflation_cpi_index',{kind:'country',iso3:'IND'},{kind:'country',iso3:'RUS'},2004,2024);
+    expect(options.some(item=>item.value==='cpi_index_annual')).toBe(false);
+    expect(options.some(item=>item.value==='compare:absolute_change')).toBe(true);
+    expect(options.every(item=>!item.disabled)).toBe(true);
   });
 });

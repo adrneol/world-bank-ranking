@@ -27,6 +27,18 @@ export function AnnualRangeControl({ value, onChange }) {
   </div>;
 }
 
+/** Explicit series isolation keeps the full chart available and changes presentation only. */
+export function SeriesFocusControl({ series, value, onChange }) {
+  const id = useId();
+  if (series.length < 2) return null;
+  return <div className="series-focus">
+    <SearchableSelect id={id} label="Inspect series" value={value ?? 'all'}
+      options={[{ value: 'all', label: 'All series' }, ...series.map(item => ({ value: item.key, label: item.label ?? item.key }))]}
+      onChange={onChange} />
+    {value && value !== 'all' ? <p className="chart-note">Focused view. Choose All series for the complete range. The values table retains every series.</p> : null}
+  </div>;
+}
+
 export function HistoryWindowControls({ years, from, to, onChange, reset, idPrefix }) {
   const id = useId();
   const [custom, setCustom] = useState(false);

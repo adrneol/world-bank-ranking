@@ -395,7 +395,7 @@ describe('refresh progress checklist', () => {
     expect(container.querySelector('progress')).toBeNull();
     expect(container.textContent).not.toContain('Refresh did not publish');
     // The dataset itself stays rendered.
-    expect(container.textContent).toContain('228776 observations stored');
+    expect(container.textContent).toContain('228,776 observations stored');
     expect(container.textContent).toContain('● Local SQLite (production fallback)');
     cleanup();
   });

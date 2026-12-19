@@ -14,6 +14,7 @@
  */
 
 import { FOCUS_COUNTRY, METRICS } from '../config.js';
+import { projectAnnualUniverse, projectPeriodUniverse } from '../domain/universe.js';
 import {
   getEligibleObservationsForYears,
   countCountryGroupsByColumn,
@@ -329,15 +330,22 @@ export async function buildPricesMovement(db, options = {}) {
 
   if (isAnnualBasis) {
     const years = hasMid ? [S, M, E] : [S, E];
-    const rows = await getEligibleObservationsForYears(db, indicator.id, years);
+    const includeAnnual = options.annual && E - S < 100;
+    const rows = includeAnnual
+      ? await getEligibleObservationsRange(db, indicator.id, S, E)
+      : await getEligibleObservationsForYears(db, indicator.id, years);
     // Attach names
     const byIsoYear = indexByIsoYear(rows);
     // Candidate universe: eligible rows restricted by group first
     const allIsos = [...byIsoYear.keys()];
     const grouped = new Set(applyGroupRestriction(allIsos, groupSet));
+    const selectedYears = new Set(years);
+    const selectedIsos = includeAnnual
+      ? [...new Set(rows.filter(row => selectedYears.has(row.year)).map(row => row.iso3))].filter(iso => grouped.has(iso))
+      : [...grouped];
     // Observed per year: valid in that year (+ group)
     const observed = years.map((y) => {
-      const vals = computeAnnualValues(byIsoYear, [...grouped].filter((iso) => (byIsoYear.get(iso) ?? new Map()).has(y)), y);
+      const vals = computeAnnualValues(byIsoYear, selectedIsos, y);
       // re-attach names
       const nameMap = new Map(rows.filter((r) => Number(r.year) === y).map((r) => [String(r.iso3).toUpperCase(), r.name]));
       const withNames = vals.map((v) => ({ ...v, name: nameMap.get(v.iso3) ?? null }));
@@ -345,7 +353,7 @@ export async function buildPricesMovement(db, options = {}) {
       return { ...res, universe: 'observed' };
     });
     // Like-for-like: intersection of valid sets across selected years (+ group)
-    const lflIsos = [...grouped].filter((iso) => years.every((y) => (byIsoYear.get(iso) ?? new Map()).has(y)));
+    const lflIsos = selectedIsos.filter((iso) => years.every((y) => (byIsoYear.get(iso) ?? new Map()).has(y)));
     const likeForLike = years.map((y) => {
       const vals = computeAnnualValues(byIsoYear, lflIsos, y);
       const nameMap = new Map(rows.filter((r) => Number(r.year) === y).map((r) => [String(r.iso3).toUpperCase(), r.name]));
@@ -374,6 +382,11 @@ export async function buildPricesMovement(db, options = {}) {
       kind: 'annual',
       observed,
       likeForLike,
+      ...(includeAnnual ? { annualSeries: projectAnnualUniverse({
+        start: S, end: E, observed, likeForLike, common: lflIsos, focusIso3,
+        valuesAt: year => computeAnnualValues(byIsoYear, grouped, year),
+        benchmark: info.rankable ? leaveOneOutBenchmark : null,
+      }) } : {}),
       descriptive,
       verification: { passed: true, checks: [{ check: 'basis_formula_unchanged_across_universes', passed: true }] },
     };
@@ -451,6 +464,12 @@ export async function buildPricesMovement(db, options = {}) {
     kind: 'period',
     observed,
     likeForLike,
+    ...(options.annual && E - S < 100 ? { annualSeries: projectPeriodUniverse({
+      start: S, end: E, boundary: seqBasis ? 'start_excluded' : 'endpoints',
+      valuesAt: year => computePeriodValues({ basisId, byIsoYear, candidateIsos: groupedIsos, startYear: S, endYear: year }).values,
+      benchmark: leaveOneOutBenchmark,
+      observed, likeForLike, common: lflCandidate, focusIso3,
+    }) } : {}),
     likeForLikeUniverseSize: lflCandidate.length,
     verification: { passed: true, checks: [{ check: 'basis_formula_unchanged_across_universes', passed: true }] },
   };

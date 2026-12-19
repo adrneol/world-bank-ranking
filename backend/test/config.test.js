@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
 
 import { ALL_METRIC_KEYS, CANONICAL_INDICATOR_CODES, FOCUS_COUNTRY, METRICS, METRIC_KEYS, SOURCE_INFO, config, getMetric, indicatorCodeFor } from '../src/config.js';
 
@@ -214,6 +215,21 @@ test('defaults match the specification and the focus country is India', () => {
   assert.ok(config.cacheTtlHours > 0);
   assert.ok(Number.isInteger(config.neighborsDefault) && config.neighborsDefault >= 1);
   assert.deepEqual(FOCUS_COUNTRY, { iso3: 'IND', name: 'India' });
+});
+
+test('effective TTL is positive, configurable at process startup, and defaults to 24 hours', () => {
+  const run = value => {
+    const env = { ...process.env, NODE_ENV: 'test' };
+    if (value == null) delete env.CACHE_TTL_HOURS;
+    else env.CACHE_TTL_HOURS = String(value);
+    return spawnSync(process.execPath, ['--input-type=module', '-e', "import {config} from './src/config.js'; console.log(config.cacheTtlHours);"], { cwd: backendRoot, env, encoding: 'utf8' });
+  };
+  for (const value of [1,12,24,48,null]) {
+    const result = run(value);
+    assert.equal(result.status,0);
+    assert.equal(Number(result.stdout.trim()),value ?? 24);
+  }
+  for (const value of [0,-1,'Infinity','NaN','invalid']) assert.notEqual(run(value).status,0);
 });
 
 test('rank attribution never claims the World Bank publishes the rank', () => {

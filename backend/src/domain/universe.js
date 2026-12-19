@@ -31,6 +31,60 @@
  * world", and never "every row the API returned".
  */
 
+/** Project annual observations and the existing benchmark without ranking interior years. */
+export function projectAnnualUniverse({ start, end, observed, likeForLike, common, focusIso3, valuesAt, benchmark }) {
+  const selectedObserved = new Map(observed.map(row => [row.year, row.focus]));
+  const selectedCommon = new Map(likeForLike.map(row => [row.year, row.focus]));
+  const fixed = new Set(common);
+  const series = { observed: [], common: [] };
+  const point = (year, focus) => ({ year, value: Number.isFinite(focus?.value) ? focus.value : null,
+    benchmark: Number.isFinite(focus?.benchmark) ? focus.benchmark : null,
+    peerCount: focus?.benchmarkPeerCount ?? null });
+  const project = (year, values, complete) => {
+    const focus = values.find(row => row.iso3 === focusIso3);
+    const peer = focus && complete && benchmark ? benchmark(values, focusIso3) : null;
+    return point(year, {
+      value: focus?.value,
+      benchmark: peer?.computable ? peer.benchmark : null,
+      benchmarkPeerCount: benchmark ? values.length - Number(Boolean(focus)) : null,
+    });
+  };
+  for (let year = start; year <= end; year += 1) {
+    if (selectedObserved.has(year)) {
+      series.observed.push(point(year, selectedObserved.get(year)));
+      series.common.push(point(year, selectedCommon.get(year)));
+      continue;
+    }
+    const values = valuesAt(year).filter(row => Number.isFinite(row.value));
+    const commonValues = values.filter(row => fixed.has(row.iso3));
+    series.observed.push(project(year, values, true));
+    series.common.push(project(year, commonValues, commonValues.length === fixed.size));
+  }
+  return series;
+}
+
+/** Read one annual cross-section from already loaded observation maps. */
+export function rowsAtYear(rowsByIso, isos, year) {
+  return isos.flatMap(iso3 => {
+    const value = rowsByIso.get(iso3)?.get(year);
+    return Number.isFinite(value) ? [{ iso3, value }] : [];
+  });
+}
+
+/** Project running results from one stated reference year using canonical
+ * period calculations and a fixed common cohort. */
+export function projectPeriodUniverse({ start, end, firstYear = start + 1, observed, likeForLike, common, focusIso3, valuesAt, benchmark, boundary }) {
+  const series = projectAnnualUniverse({ start: firstYear, end,
+    observed: [{ year: end, focus: observed.at(-1)?.focus }],
+    likeForLike: [{ year: end, focus: likeForLike.at(-1)?.focus }],
+    common, focusIso3, valuesAt, benchmark });
+  for (const points of Object.values(series)) for (const point of points) {
+    point.referenceYear = start;
+    point.boundary = boundary;
+  }
+  return series;
+}
+
 /** Reason codes recorded on each country row, for auditability. */
 export const AGGREGATE_REASONS = Object.freeze({
   REGION_ID_NA: 'region.id is "NA"',

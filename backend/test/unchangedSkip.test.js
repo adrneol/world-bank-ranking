@@ -134,36 +134,91 @@ test('identical refresh succeeds with zero observation writes and renewed freshn
 // 3. One changed value: that indicator rewrites, the rest skip.
 // ---------------------------------------------------------------------------
 
-test('one changed value forces rewrite of its indicator only', async () => {
+test('one revised observation writes exactly one economic row', async () => {
   const { db, repository } = await seedFullDb();
   const { refreshData } = await import('../src/wb/ingest.js');
+  const { buildCompareResponse } = await import('../src/services/entityCompare.js');
+  const { buildFullRanking } = await import('../src/services/fullRanking.js');
+  const { buildIndiaYearlyRows } = await import('../src/services/indiaYearly.js');
+  const { buildFocusHistory } = await import('../src/services/focusHistory.js');
   try {
+    const metricKey='total_current';
+    const beforeRows=(await db.execute(`SELECT o.country_id AS iso,o.year,o.value FROM observations o JOIN indicators i ON i.id=o.indicator_id WHERE i.metric_key='total_current' AND o.country_id IN ('IND','USA') AND o.year IN (2024,2025)`)).rows;
+    const value=(iso,year)=>beforeRows.find(row=>row.iso===iso&&row.year===year)?.value;
+    assert.ok(Number.isFinite(value('IND',2025)) && value('IND',2024)>0 && Number.isFinite(value('USA',2025)));
+    const maximum=(await db.execute(`SELECT MAX(o.value) AS maximum FROM observations o JOIN indicators i ON i.id=o.indicator_id JOIN countries c ON c.id=o.country_id WHERE i.metric_key='total_current' AND o.year=2025 AND c.is_aggregate=0`)).rows[0].maximum;
+    const revisedValue=maximum+Math.max(1,Math.abs(maximum));
+    const request={metricKey,entityA:'group:IND,USA',entityB:'country:BRA',yearA:2024,yearB:2025,operation:'level'};
+    const beforeCompare=await buildCompareResponse(db,request);
+    assert.equal(beforeCompare.results.comparison.intervalResults.at(-1).a.end.value,value('IND',2025)+value('USA',2025));
+    assert.equal(beforeCompare.results.a.series.points.find(point=>point.year===2025).value,value('IND',2025)+value('USA',2025));
     stub.reset();
     rowsTransform = (metricKey, baseRows) => {
-      if (metricKey !== 'nominal_current') return baseRows;
-      let bumped = false;
+      if (metricKey !== 'total_current') return baseRows;
       return baseRows.map((row) => {
-        if (!bumped && row.value !== null && row.value !== undefined) {
-          bumped = true;
-          const n = Number(row.value);
-          return { ...row, value: typeof row.value === 'string' ? String(n + 1) : n + 1 };
-        }
+        if (row.countryiso3code==='IND' && Number(row.date)===2025) return {...row,value:revisedValue};
         return row;
       });
     };
     const before = await repository.countObservations(db);
-    const summary = await refreshData({ db, startYear: 2024, endYear: 2025, trigger: 'test-changed' });
+    const { observeDatabase } = await import('../src/db/metrics.js');
+    const measured = observeDatabase(db);
+    const summary = await refreshData({ db: measured.db, startYear: 2024, endYear: 2025, trigger: 'test-changed' });
 
     assert.equal(summary.status, 'success');
-    assert.ok(summary.rowsUpserted > 0, 'changed indicator rewritten');
-    assert.ok(summary.rowsSkippedUnchanged > 0, 'other indicators skipped');
-    const changed = summary.perIndicator.find((r) => r.metricKey === 'nominal_current');
+    assert.equal(summary.rowsUpserted, 1, 'only the revised observation is written');
+    assert.equal(summary.rowsSkippedUnchanged, before - 1, 'all remaining observations are retained');
+    assert.equal(measured.snapshot().observationRowsAffected, 1);
+    console.log(JSON.stringify({ scenario:'one revision', inserted:0, revised:1, retained:summary.rowsSkippedUnchanged, ...measured.snapshot() }));
+    const changed = summary.perIndicator.find((r) => r.metricKey === metricKey);
     assert.equal(changed.skippedUnchanged, undefined, 'changed indicator not flagged skipped');
     assert.equal(await repository.countObservations(db), before, 'no rows added or lost');
+    const ranking=await buildFullRanking(db,{metricKey,year:2025,focusIso3:'IND'});
+    assert.equal(ranking.focus.rank,1);
+    assert.equal(ranking.focus.rawValue,revisedValue);
+    const yearly=await buildIndiaYearlyRows(db,{metricKeys:[metricKey],startYear:2025,endYear:2025,focusIso3:'IND'});
+    const expectedGrowth=(revisedValue/value('IND',2024)-1)*100;
+    assert.equal(yearly.rows[0][metricKey].indiaRank,1);
+    assert.equal(yearly.rows[0][metricKey].indiaYoY,expectedGrowth);
+    const history=await buildFocusHistory(db,{country:'IND',series:[metricKey],startYear:2025,endYear:2025,includeGrowth:true});
+    assert.equal(history.series.find(item=>!item.derived).points[0].value,revisedValue);
+    assert.equal(history.series.find(item=>item.derived).points[0].value,expectedGrowth);
+    const comparison=await buildCompareResponse(db,request);
+    assert.equal(comparison.cached,false,'publication invalidates the prior cached result');
+    assert.equal(comparison.results.comparison.intervalResults.at(-1).a.end.value,revisedValue+value('USA',2025));
+    assert.equal(comparison.results.a.series.points.find(point=>point.year===2025).value,revisedValue+value('USA',2025));
   } finally {
     rowsTransform = null;
     db.close();
   }
+});
+
+test('one newly available observation inserts exactly one economic row', async () => {
+  const { db, repository } = await seedFullDb();
+  const { refreshData } = await import('../src/wb/ingest.js');
+  const { observeDatabase } = await import('../src/db/metrics.js');
+  try {
+    const ids = new Set((await db.execute('SELECT id FROM countries WHERE is_aggregate=0')).rows.map(row=>row.id));
+    let inserted = false;
+    stub.reset();
+    rowsTransform = (metricKey, baseRows) => metricKey !== 'nominal_current' ? baseRows : baseRows.map(row => {
+      if (!inserted && row.value == null && ids.has(row.countryiso3code)) {
+        inserted = true;
+        return { ...row, value: 7.25 };
+      }
+      return row;
+    });
+    const before=await repository.countObservations(db);
+    const measured=observeDatabase(db);
+    const summary=await refreshData({db:measured.db,startYear:2024,endYear:2025,trigger:'test-new-observation'});
+    assert.equal(summary.status,'success');
+    assert.equal(inserted,true);
+    assert.equal(summary.rowsUpserted,1);
+    assert.equal(summary.rowsSkippedUnchanged,before);
+    assert.equal(await repository.countObservations(db),before+1);
+    assert.equal(measured.snapshot().observationRowsAffected,1);
+    console.log(JSON.stringify({scenario:'one insertion',inserted:1,revised:0,retained:summary.rowsSkippedUnchanged,...measured.snapshot()}));
+  } finally { rowsTransform=null; db.close(); }
 });
 
 // ---------------------------------------------------------------------------

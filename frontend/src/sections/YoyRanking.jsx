@@ -13,7 +13,7 @@ import { useDebouncedValue } from '../hooks/useDebouncedValue.js';
 import { formatYoy } from '../utils/format.js';
 import { Section, StatusBlock, Pagination, UnavailableState } from '../components/ui.jsx';
 import SearchField from '../components/SearchField.jsx';
-import { RankedObservation, RankingSummary, RankingTable } from '../components/RankingEvidence.jsx';
+import { RankedObservation, RankingContextChart, RankingSummary, RankingTable } from '../components/RankingEvidence.jsx';
 
 // Must stay identical to backend parseRankQuery (domain/ranking.js).
 // Message-only use: the backend performs the actual rank lookup.
@@ -166,6 +166,8 @@ export default function YoyRanking({ year, metricKey, country, focusName }) {
           ) : null}
         </>
       ) : null}
+      {!loading && !error ? <RankingContextChart rows={data?.focusContext} country={displayName}
+        unit="%" decimals={2} valueKey="yoyPercent" year={year} denominator={data?.total} /> : null}
     </Section>
   );
 }
