@@ -138,6 +138,24 @@ test('malformed or unverifiable candidates preserve the exact committed generati
   } finally { db.close(); }
 });
 
+test('an older intermediary response rechecks only its indicator before publication', async () => {
+  const db=await createMemoryDb();
+  try {
+    await run(db);
+    stub.reset();
+    let responses=0;
+    mutate=request=>series(request) && ++responses===1
+      ? [{...request.payload[0],lastupdated:'2026-07-12'},request.payload[1]] : undefined;
+    const summary=await run(db);
+    assert.equal(summary.status,'success');
+    assert.equal(summary.rowsUpserted,0);
+    assert.equal(summary.timing.sourceVintageRechecks,1);
+    assert.equal(stub.state.requests.filter(series).length,2);
+    assert.equal(stub.state.requests.filter(metadata).length,2);
+    assert.ok(summary.timing.sourceAcquisitionMs>=summary.timing.sourceHttpMs);
+  } finally {db.close();}
+});
+
 test('pagination rejects first, intermediate, last-page and mixed-release failures', async (t) => {
   const { fetchIndicatorSeries } = await import('../src/wb/client.js');
   const db = await createMemoryDb();

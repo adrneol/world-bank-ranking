@@ -737,6 +737,7 @@ test('metadata-only change advances version without touching observations', asyn
     await svc.maintenance();
     const v1 = (await repository.getDatasetState(db)).contentVersion;
     const obsBefore = await repository.countObservations(db);
+    const untouchedCountries = (await repository.listCountries(db)).filter(row => row.id !== 'IND');
     stub.reset();
     rowsTransform = null;
     countryRowsTransform = (baseRows) =>
@@ -749,6 +750,8 @@ test('metadata-only change advances version without touching observations', asyn
     assert.equal(mid.integrityVerifiedContentVersion, null, 'verification stale after change');
     assert.equal(mid.observationCount, obsBefore);
     assert.equal((await repository.getCountry(db, 'IND')).name.includes('(renamed)'), true);
+    assert.deepEqual((await repository.listCountries(db)).filter(row => row.id !== 'IND'), untouchedCountries,
+      'unmodified country metadata retains its original write timestamp');
     await assertShadowMatches(db, repository, 'metadata-change');
     const body = await svc.status();
     assert.ok(body.integrity.passed);

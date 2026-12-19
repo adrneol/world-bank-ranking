@@ -83,6 +83,34 @@ test('Retry-After on 429 is honoured and the request succeeds', async () => {
   stub.reset();
 });
 
+test('an upstream retry beyond the acquisition window defers without an extra source request', async () => {
+  const {fetchPage}=await import('../src/wb/client.js');
+  stub.reset();
+  stub.failNext({status:429,times:1,retryAfter:60,body:'slow down'});
+  const started=Date.now();
+  await assert.rejects(fetchPage('/country',{per_page:5},{deadlineAt:performance.now()+5000}),error=>{
+    assert.equal(error.code,'SOURCE_ACQUISITION_DEADLINE');
+    assert.ok(error.retryNotBeforeMs>=started+60000);
+    return true;
+  });
+  assert.equal(stub.requestCount(),1);
+  stub.reset();
+});
+
+test('an exhausted rate-limit response preserves its next allowed request time', async () => {
+  const {fetchPage}=await import('../src/wb/client.js');
+  stub.reset();
+  stub.failNext({status:429,times:1,retryAfter:60,body:'slow down'});
+  const started=Date.now();
+  await assert.rejects(fetchPage('/country',{per_page:5},{maxRetries:0}),error=>{
+    assert.equal(error.status,429);
+    assert.ok(error.retryNotBeforeMs>=started+60000);
+    return true;
+  });
+  assert.equal(stub.requestCount(),1);
+  stub.reset();
+});
+
 test('invalid JSON is a payload error, never parsed as data', async () => {
   const { fetchPage, WorldBankPayloadError } = await import('../src/wb/client.js');
   stub.reset();

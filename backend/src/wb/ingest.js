@@ -127,7 +127,10 @@ import {
   getIndicatorByMetricKey,
   getLatestFetchRun,
   getObservationsForCompare,
-  listCountries,
+  getRefreshCatalog,
+  getRefreshVintageFloors,
+  observationTransportBatchRows,
+  parseProgressSummary,
   refreshLockStatus,
   renewRefreshLock,
   releaseRefreshLock,
@@ -257,11 +260,11 @@ export function noteRefreshSuccess() {
  *
  * @returns the retry state after scheduling (or the existing pending state).
  */
-export function scheduleRefreshRetry(db, { trigger = 'ttl', onWarn = null, sync = null } = {}) {
+export function scheduleRefreshRetry(db, { trigger = 'ttl', onWarn = null, sync = null, notBeforeMs = 0 } = {}) {
   // Test kill-switch (teardown only): never set in production.
   if (process.env.WB_REFRESH_RETRY_DISABLED === '1') return getRefreshRetryState();
   if (refreshRetryTimer !== null) return getRefreshRetryState();
-  const delay = getRefreshRetryDelayMs(consecutiveAutoFailures);
+  const delay = Math.min(2_147_483_647, Math.max(getRefreshRetryDelayMs(consecutiveAutoFailures), notBeforeMs - Date.now()));
   consecutiveAutoFailures += 1;
   scheduledRetryDelayMs = delay;
   scheduledRetryHandle = db;
@@ -314,6 +317,8 @@ export async function fetchCountryMetadataPayload(options = {}) {
     onProgress: options.onProgress,
     onAttempt: options.onAttempt,
     onRetry: options.onRetry,
+    onTiming: options.onTiming,
+    deadlineAt: options.deadlineAt,
   });
 
   const ids = new Set();
@@ -373,7 +378,7 @@ export async function fetchIndicatorPayload(
 
   // A failed lookup cannot certify an indicator label or source. Keep
   // the previously published generation and retry through the usual policy.
-  const indicatorMeta = await fetchIndicatorMetadata(metric.indicatorCode, { onAttempt: options.onAttempt, onRetry: options.onRetry });
+  const indicatorMeta = await fetchIndicatorMetadata(metric.indicatorCode, { onAttempt: options.onAttempt, onRetry: options.onRetry, onTiming: options.onTiming, deadlineAt: options.deadlineAt });
   if (!indicatorMeta) {
     throw new WorldBankPayloadError(`World Bank indicator metadata is missing for ${metric.indicatorCode}.`);
   }
@@ -382,7 +387,7 @@ export async function fetchIndicatorPayload(
     metric.indicatorCode,
     fetchedStartYear,
     fetchedEndYear,
-    { onProgress: options.onProgress, onAttempt: options.onAttempt, onRetry: options.onRetry },
+    { onProgress: options.onProgress, onAttempt: options.onAttempt, onRetry: options.onRetry, onTiming: options.onTiming, deadlineAt: options.deadlineAt },
   );
 
   const stagedRows = [];
@@ -695,8 +700,8 @@ export function storedVintageNeedsAdvance(storedVintages, upstreamVintage) {
  * (entities the source no longer lists) are left untouched by both paths —
  * the upsert never deletes — so they never force a write.
  */
-export function isCountriesPayloadUnchanged(stored, staged) {
-  if (!Array.isArray(stored) || !Array.isArray(staged)) return false;
+function changedCountryMetadata(stored, staged) {
+  if (!Array.isArray(stored) || !Array.isArray(staged)) return null;
   const norm = (row, fallbackIso) => [
     row.id,
     row.iso2 ?? null,
@@ -712,23 +717,26 @@ export function isCountriesPayloadUnchanged(stored, staged) {
     row.aggregateReason ?? row.aggregate_reason ?? null,
   ];
   const byId = new Map();
+  const changed = [];
   for (const row of stored) {
-    if (row == null || row.id == null) return false;
-    if (byId.has(row.id)) return false; // stored duplicates: process.
+    if (row == null || row.id == null) return null;
+    if (byId.has(row.id)) return null; // stored duplicates: process all.
     byId.set(row.id, norm(row));
   }
   for (const row of staged) {
-    if (row == null || row.id == null) return false;
+    if (row == null || row.id == null) return null;
     const match = byId.get(row.id);
-    if (!match) return false;
     const stagedNorm = norm(row, row.iso3 ?? row.id);
-    if (stagedNorm.length !== match.length) return false;
-    for (let i = 0; i < stagedNorm.length; i += 1) {
-      if (!Object.is(match[i], stagedNorm[i]) && match[i] !== stagedNorm[i]) return false;
+    if (!match || stagedNorm.some((value, i) => !Object.is(match[i], value) && match[i] !== value)) {
+      changed.push(row);
     }
     byId.delete(row.id);
   }
-  return true;
+  return changed;
+}
+
+export function isCountriesPayloadUnchanged(stored, staged) {
+  return changedCountryMetadata(stored, staged)?.length === 0;
 }
 /**
  * Phase 8O — temp-file staging for changed indicator payloads.
@@ -1008,9 +1016,11 @@ async function refreshSynchronized(options) {
   let activeError = null;
   let activeProgress = lastProgress;
   let reusable = true;
+  let retryNotBeforeMs = 0;
   const opened = new Map();
   const openErrors = new Map();
   const reservations = new Map();
+  const vintageFloors = new Map();
   const releaseReservation = async id => {
     const reserved = reservations.get(id);
     if (!reserved) return;
@@ -1055,6 +1065,24 @@ async function refreshSynchronized(options) {
         }
       }
     }
+    // For a new shared acquisition, the first store must respect the vintage
+    // already committed by any other reachable target. Otherwise a lagging
+    // store can publish a cached older WDI release before its peer rejects it.
+    // Own-store floors are obtained from the ordinary comparison rows below.
+    if (source !== retry?.source && targets.length > 1) {
+      for (const id of targets.slice(1)) {
+        if (openErrors.has(id)) continue;
+        const handle = id === activeId ? activeDb : opened.get(id)?.db;
+        if (!handle) continue;
+        try {
+          const floors = await getRefreshVintageFloors(handle, request.indicators,
+            validated.fetchedStartYear, validated.fetchedEndYear);
+          for (const { metricKey, vintage } of floors) {
+            if (vintage && (!vintageFloors.has(metricKey) || vintage > vintageFloors.get(metricKey))) vintageFloors.set(metricKey, vintage);
+          }
+        } catch (error) { openErrors.set(id, error); }
+      }
+    }
     for (const id of targets) {
       let remote = null;
       const isActive = id === activeId;
@@ -1075,9 +1103,10 @@ async function refreshSynchronized(options) {
           }
         }
         const summary = await refreshDatabase({ ...options, ...request, db: handle,
-          sourceReplay: source, heldLock: reservations.get(id), databaseTarget: id, trigger: isActive ? options.trigger : 'sync' });
+          sourceReplay: source, vintageFloors, heldLock: reservations.get(id), databaseTarget: id, trigger: isActive ? options.trigger : 'sync' });
         if (isActive) { activeSummary = summary; activeProgress = lastProgress; }
         if (summary.status !== 'success') {
+          retryNotBeforeMs = Math.max(retryNotBeforeMs, summary.timing?.retryNotBeforeMs ?? 0);
           failed.push(id);
           reusable = false;
           sync.targets[id] = { ...previous, state: 'partial', reason: 'SOURCE_INCOMPLETE' };
@@ -1092,6 +1121,7 @@ async function refreshSynchronized(options) {
           observations: committed?.observations ?? null, vintage: summary.wbLastUpdated, rowsUpserted: summary.rowsUpserted,
           rowsSkippedUnchanged: summary.rowsSkippedUnchanged, sourceRequests: source.requests - requestsBeforeTarget };
       } catch (error) {
+        retryNotBeforeMs = Math.max(retryNotBeforeMs, error.retryNotBeforeMs ?? 0);
         failed.push(id);
         if (error instanceof WorldBankPayloadError || error.code === 'PUBLICATION_OUTCOME_UNKNOWN') reusable = false;
         sync.targets[id] = { ...previous, state: error.code === 'REFRESH_IN_PROGRESS' ? 'busy' : 'failed',
@@ -1109,10 +1139,11 @@ async function refreshSynchronized(options) {
       const attempts = (retry?.attempts ?? 0) + 1;
       const keep = reusable && source.complete;
       sync.pending = { ids: failed, request, source: keep ? source : null, startedAt,
-        attempts, dueAt: Date.now() + getRefreshRetryDelayMs(attempts - 1) };
+        attempts, retryNotBeforeMs, dueAt: Math.max(retryNotBeforeMs, Date.now() + getRefreshRetryDelayMs(attempts - 1)) };
       if (!keep) await source.close();
     } else await source.close();
-    sync.nextCheckAt = 0;
+    sync.nextCheckAt = !failed.length && options.reconcileDivergence
+      ? Date.now() + (options.ttlHours ?? config.cacheTtlHours) * 3_600_000 : 0;
     if (activeError) throw activeError;
     return { ...(activeSummary ?? { status: failed.length ? 'partial' : 'success', synchronizationOnly: true }),
       synchronization: { ...getSynchronizationStatus(sync), sourceRequests: source.requests - requestsAtStart } };
@@ -1190,12 +1221,34 @@ async function refreshDatabase(options = {}) {
   const trigger = options.trigger ?? 'manual';
   const attemptStarted = performance.now();
   let sourceRequests = 0;
+  let sourceHttpMs = 0;
+  let sourceBackoffMs = 0;
+  let sourceAcquisitionMs = 0;
+  let comparisonReadMs = 0;
+  let sourceVintageRechecks = 0;
+  let retryNotBeforeMs = 0;
+  // Bound the complete acquisition without shortening a configured request's
+  // per-attempt timeout or retry budget. Normally the limit is ten minutes.
+  const deadlineAt = options.sourceDeadlineAt ?? attemptStarted + Math.max(600_000,
+    config.worldBank.timeoutMs * (config.worldBank.maxRetries + 1) * 3);
   let publicationStarted = null;
+  const onSourceTiming = event => {
+    sourceHttpMs += event.httpMs ?? 0;
+    sourceBackoffMs += event.backoffMs ?? 0;
+  };
+  const timedSource = async load => {
+    const start = performance.now();
+    try { return await load(); }
+    finally { sourceAcquisitionMs += performance.now() - start; }
+  };
   const onSourceRetry = ({ attempt, maxRetries, waitMs, error }) => {
     lastProgress = { ...lastProgress, sourceRetry: { attempt, maxRetries, waitMs,
       reason: error?.timeout ? 'source_timeout' : 'source_temporarily_unavailable' } };
   };
-  const timing = () => ({ sourceRequests, preparationMs: Math.round((publicationStarted ?? performance.now()) - attemptStarted),
+  const timing = () => ({ sourceRequests, sourceVintageRechecks, retryNotBeforeMs,
+    sourceHttpMs: Math.round(sourceHttpMs), sourceBackoffMs: Math.round(sourceBackoffMs),
+    sourceAcquisitionMs: Math.round(sourceAcquisitionMs), comparisonReadMs: Math.round(comparisonReadMs),
+    preparationMs: Math.round((publicationStarted ?? performance.now()) - attemptStarted),
     publicationMs: publicationStarted === null ? 0 : Math.round(performance.now() - publicationStarted),
     elapsedMs: Math.round(performance.now() - attemptStarted) });
 
@@ -1283,11 +1336,13 @@ async function refreshDatabase(options = {}) {
     }
 
     lastProgress = { ...lastProgress, stage: 'country-metadata', runId };
-    const fetchMetadata = () => fetchCountryMetadataPayload({
+    const fetchMetadata = () => timedSource(() => fetchCountryMetadataPayload({
       onProgress: (p) => options.onProgress?.({ stage: 'country-metadata', ...p }),
       onAttempt: () => { sourceRequests += 1; options.sourceReplay?.recordAttempt(); },
       onRetry: onSourceRetry,
-    });
+      onTiming: onSourceTiming,
+      deadlineAt,
+    }));
     const meta = options.sourceReplay ? await options.sourceReplay.countries(fetchMetadata) : await fetchMetadata();
     countriesRows = meta.countries.length;
     wbLastUpdated = meta.lastUpdated;
@@ -1344,12 +1399,12 @@ async function refreshDatabase(options = {}) {
     // The outcome (written vs skipped) drives content_version below: a
     // metadata-only change is still a content change for every
     // version-keyed consumer (years universe, aggregate typing).
-    const storedCountries = await listCountries(db);
-    const metadataChanged = !isCountriesPayloadUnchanged(storedCountries, meta.countries);
-    if (!metadataChanged) {
-      // Proven identical; the staged copy is now provably unneeded.
-      meta.countries = EMPTY_RELEASED_ROWS;
-    }
+    const catalog = await getRefreshCatalog(db);
+    const storedCountries = catalog.countries;
+    const existingIndicators = new Map(catalog.indicators.map(indicator => [indicator.metric_key, indicator]));
+    const countryDelta = changedCountryMetadata(storedCountries, meta.countries) ?? meta.countries;
+    const metadataChanged = countryDelta.length > 0;
+    meta.countries = metadataChanged ? countryDelta : EMPTY_RELEASED_ROWS;
     let succeededCount = 0;
     // Phase 7B/7D: true once this attempt staged observation rewrites
     // (contentChanged) or country metadata changes (metadataChanged).
@@ -1373,6 +1428,15 @@ async function refreshDatabase(options = {}) {
     const indicatorMetadataPlans = [];
     for (const metricKey of metricKeys) {
         lastProgress = { ...lastProgress, stage: `indicator:${metricKey}`, sourceRetry: null };
+        const existingIndicator = existingIndicators.get(metricKey);
+        const compareStarted = performance.now();
+        const stored = existingIndicator ? await getObservationsForCompare(db, existingIndicator.id,
+          fetchedStartYear, fetchedEndYear, { ordered: false }) : [];
+        comparisonReadMs += performance.now() - compareStarted;
+        const storedVintages = collectStoredVintages(stored);
+        const newestStoredVintage = [storedVintages.stamps.at(-1), options.vintageFloors?.get(metricKey)]
+          .filter(Boolean).sort().at(-1);
+        const olderSource = result => newestStoredVintage && (!result.lastUpdated || result.lastUpdated < newestStoredVintage);
 
         // A single indicator failing must not discard the others; the
         // failure is recorded and publication is refused unless EVERY
@@ -1380,7 +1444,7 @@ async function refreshDatabase(options = {}) {
         // the attempt without publishing anything).
         let result = null;
         try {
-          const load = () => fetchIndicatorPayload(
+          const acquire = () => timedSource(() => fetchIndicatorPayload(
             metricKey,
             fetchedStartYear,
             fetchedEndYear,
@@ -1390,10 +1454,22 @@ async function refreshDatabase(options = {}) {
               onWarn: (w) => options.onWarn?.(w),
               onAttempt: () => { sourceRequests += 1; options.sourceReplay?.recordAttempt(); },
               onRetry: onSourceRetry,
+              onTiming: onSourceTiming,
+              deadlineAt,
             },
-          );
+          ));
+          const load = async () => {
+            const first = await acquire();
+            if (!olderSource(first)) return first;
+            // A stale intermediary response can be transient. Retry this
+            // indicator once before accepting or rejecting the shared candidate.
+            sourceVintageRechecks += 1;
+            options.onWarn?.({ message: `Rechecking older World Bank source vintage for ${metricKey}.` });
+            return acquire();
+          };
           result = options.sourceReplay ? await options.sourceReplay.indicator(metricKey, load) : await load();
         } catch (indicatorError) {
+          retryNotBeforeMs = Math.max(retryNotBeforeMs, indicatorError.retryNotBeforeMs ?? 0);
           perIndicator.push({
             metricKey,
             indicatorCode: METRICS[metricKey].indicatorCode,
@@ -1403,6 +1479,7 @@ async function refreshDatabase(options = {}) {
           options.onWarn?.({
             message: `Indicator ${metricKey} failed: ${indicatorError.message}`,
           });
+          if (indicatorError.code === 'SOURCE_ACQUISITION_DEADLINE' || indicatorError.retryNotBeforeMs > Date.now()) break;
           continue;
         }
 
@@ -1435,17 +1512,15 @@ async function refreshDatabase(options = {}) {
         // the redundant observation writes are omitted. rowsUpserted counts
         // rows physically written; rowsSkippedUnchanged counts rows proven
         // identical and left untouched.
-        const existingIndicator = await getIndicatorByMetricKey(db, metricKey);
+        const indicatorMetadataChanged = !existingIndicator || existingIndicator.name !== result.indicatorName ||
+          existingIndicator.unit !== result.indicatorUnit || existingIndicator.source !== result.indicatorSource ||
+          existingIndicator.source_note !== result.indicatorSourceNote;
+        if (olderSource(result)) {
+          throw new WorldBankPayloadError(`World Bank vintage is missing or older than the committed data for ${result.indicatorCode}.`);
+        }
         let unchanged = false;
-        let storedVintages = null;
         let delta = null;
         if (existingIndicator) {
-          const stored = await getObservationsForCompare(
-            db,
-            existingIndicator.id,
-            fetchedStartYear,
-            fetchedEndYear,
-          );
           if (existingIndicator.code !== result.indicatorCode) {
             throw new WorldBankPayloadError(`Committed indicator identity does not match ${result.indicatorCode}.`);
           }
@@ -1458,18 +1533,11 @@ async function refreshDatabase(options = {}) {
           if (candidateKeys && stored.some((row) => !candidateKeys.has(`${row.countryId}:${row.year}`))) {
             throw new WorldBankPayloadError(`Recovery would remove a committed observation for ${result.indicatorCode}.`);
           }
-          const newerStoredVintage = stored.some((row) => row.wbLastUpdated != null
-            && (result.lastUpdated == null || row.wbLastUpdated > result.lastUpdated));
-          if (newerStoredVintage) {
-            throw new WorldBankPayloadError(`World Bank vintage is missing or older than the committed data for ${result.indicatorCode}.`);
-          }
           unchanged = isIndicatorPayloadUnchanged(stored, result.stagedRows);
-          storedVintages = collectStoredVintages(stored);
           if (!unchanged) delta = observationDelta(stored, result.stagedRows);
         }
         if (unchanged) {
-          if (existingIndicator.name !== result.indicatorName || existingIndicator.unit !== result.indicatorUnit ||
-              existingIndicator.source !== result.indicatorSource || existingIndicator.source_note !== result.indicatorSourceNote) {
+          if (indicatorMetadataChanged) {
             indicatorMetadataPlans.push(result);
             contentChanged = true;
           }
@@ -1524,6 +1592,8 @@ async function refreshDatabase(options = {}) {
           indicatorUnit: result.indicatorUnit,
           indicatorSource: result.indicatorSource,
           indicatorSourceNote: result.indicatorSourceNote,
+          indicatorId: existingIndicator?.id ?? null,
+          indicatorMetadataChanged,
           stagedFile,
           removedFile,
           rows: result.rowsUpserted,
@@ -1614,17 +1684,19 @@ async function refreshDatabase(options = {}) {
         }
         for (const plan of changedPlans) {
           const stagedRows = await readSpilledRows(plan.stagedFile);
-          await upsertIndicatorInner(tx, {
-            ...METRICS[plan.metricKey],
-            name: plan.indicatorName,
-            unit: plan.indicatorUnit,
-            source: plan.indicatorSource,
-            sourceNote: plan.indicatorSourceNote,
-          });
-          const indicator = await getIndicatorByMetricKey(tx, plan.metricKey);
+          if (plan.indicatorMetadataChanged) {
+            await upsertIndicatorInner(tx, {
+              ...METRICS[plan.metricKey],
+              name: plan.indicatorName,
+              unit: plan.indicatorUnit,
+              source: plan.indicatorSource,
+              sourceNote: plan.indicatorSourceNote,
+            });
+          }
+          const indicatorId = plan.indicatorId ?? (await getIndicatorByMetricKey(tx, plan.metricKey)).id;
           const removedRows = await readSpilledRows(plan.removedFile);
-          await deleteObservationKeysInner(tx, indicator.id, removedRows);
-          await upsertObservationsInner(tx, stagedRows, (row) => ({ ...row, indicatorId: indicator.id }));
+          await deleteObservationKeysInner(tx, indicatorId, removedRows);
+          await upsertObservationsInner(tx, stagedRows, (row) => ({ ...row, indicatorId }), observationTransportBatchRows(db));
           recordStep(plan.metricKey, 'published', { rows: plan.rows });
         }
         // Metadata-only provenance advance for value-identical indicators whose
@@ -1719,6 +1791,8 @@ async function refreshDatabase(options = {}) {
     // success run recorded above, so the 24h TTL restarts here).
     return summary;
   } catch (error) {
+    retryNotBeforeMs = Math.max(retryNotBeforeMs, error.retryNotBeforeMs ?? 0);
+    if (retryNotBeforeMs) error.retryNotBeforeMs = retryNotBeforeMs;
     lastProgress = { ...lastProgress, stage: 'failed', error: error.message, timing: { ...timing(), plannedRowsUpserted: totals.rowsUpserted } };
 
     // A known failure never replaces the committed data. If commit could
@@ -1821,7 +1895,7 @@ export async function ensureDataPresent(db, options = {}) {
   return { ingested: true, observations: summary.rowsUpserted, summary };
 }
 
-async function maybeRefreshOtherTarget(db, options, ttlHours) {
+async function maybeRefreshOtherTarget(db, options, ttlHours, activeStatus) {
   const sync = options.sync;
   if (!sync || sync.configured.size < 2 || !options.checkReplica) return { triggered: false, reason: 'fresh' };
   if (isRefreshInProgress() || sync.checking) return { triggered: false, reason: 'already-running' };
@@ -1843,7 +1917,10 @@ async function maybeRefreshOtherTarget(db, options, ttlHours) {
     if (revision !== sync.revision || isRefreshInProgress()) return { triggered: false, reason: 'already-running' };
     sync.targets[other] = { ...sync.targets[other], state: status.refreshDue ? 'due' : 'current',
       lastSuccessAt: status.lastSuccessAt, observations: status.observations };
-    if (!status.refreshDue) {
+    const committedVintage = cache => cache.lastRun?.status === 'success' ? cache.lastRun.wb_last_updated : null;
+    const divergent = !status.refreshDue && (status.observations !== activeStatus.observations ||
+      (committedVintage(status) && committedVintage(activeStatus) && committedVintage(status) !== committedVintage(activeStatus)));
+    if (!status.refreshDue && !divergent) {
       sync.nextCheckAt = Date.now() + Math.max(60000, (ttlHours - status.ageHours) * 3_600_000);
       return { triggered: false, reason: 'fresh' };
     }
@@ -1851,8 +1928,9 @@ async function maybeRefreshOtherTarget(db, options, ttlHours) {
     if (!status.empty && !(options.autoStale ?? config.autoRefreshOnStale)) return { triggered: false, reason: 'stale-auto-refresh-disabled' };
     if (isRefreshInProgress()) return { triggered: false, reason: 'already-running' };
     transferred = true;
-    refreshData({ db, sync, onlyTargets: [other], preparedTarget: { ...peer, id: other }, trigger: 'ttl', onWarn: options.onWarn }).catch(() => {});
-    return { triggered: true, reason: 'replica-stale' };
+    refreshData({ db, sync, onlyTargets: [other], preparedTarget: { ...peer, id: other }, trigger: 'ttl', onWarn: options.onWarn,
+      reconcileDivergence: divergent, ttlHours }).catch(() => {});
+    return { triggered: true, reason: divergent ? 'replica-divergent' : 'replica-stale' };
   } catch (error) {
     if (revision !== sync.revision || isRefreshInProgress()) return { triggered: false, reason: 'already-running' };
     sync.targets[other] = { ...sync.targets[other], state: 'failed', reason: error.code === 'SQLITE_PERSISTENCE_UNVERIFIED' ? error.code : 'TARGET_UNAVAILABLE' };
@@ -1913,7 +1991,7 @@ export async function maybeAutoRefresh(db, options = {}) {
 
   // A serving-handle transition retires the old target's pending retry.
   if (refreshRetryTimer !== null && scheduledRetryHandle !== handle) cancelScheduledRefreshRetry();
-  if (!status.refreshDue) return maybeRefreshOtherTarget(handle, options, ttlHours);
+  if (!status.refreshDue) return maybeRefreshOtherTarget(handle, options, ttlHours, status);
   if (status.empty && !autoEmpty) return { triggered: false, reason: 'empty-auto-ingest-disabled' };
   if (!status.empty && !autoStale) return { triggered: false, reason: 'stale-auto-refresh-disabled' };
   if (isRefreshInProgress()) return { triggered: false, reason: 'already-running' };
@@ -1932,6 +2010,13 @@ export async function maybeAutoRefresh(db, options = {}) {
   // itself is the backoff, and re-applying the cooldown would wedge the
   // first 5-minute retry behind a 15-minute gate.
   const lastRun = status.lastRun;
+  const sourceRetryNotBeforeMs = Math.max(parseProgressSummary(lastRun?.progress_summary)?.timing?.retryNotBeforeMs ?? 0,
+    options.sync?.pending?.retryNotBeforeMs ?? 0);
+  if (sourceRetryNotBeforeMs > Date.now()) {
+    if (refreshRetryTimer === null) scheduleRefreshRetry(handle, { trigger: status.empty ? 'boot' : 'ttl', onWarn: options.onWarn, sync: options.sync,
+      notBeforeMs: sourceRetryNotBeforeMs });
+    return { triggered: false, reason: 'source-retry-deferred' };
+  }
   if (!options.ignoreCooldown && lastRun && ['failed','partial'].includes(lastRun.status)) {
     const startedAt = new Date(lastRun.started_at).getTime();
     if (Number.isFinite(startedAt) && Date.now() - startedAt < AUTO_REFRESH_FAIL_COOLDOWN_MS) {
@@ -1950,7 +2035,7 @@ export async function maybeAutoRefresh(db, options = {}) {
       // A partial run publishes nothing, so the stale state persists: give
       // the failure a timed second chance (single-flight, backed off).
       if (summary?.status !== 'success') {
-        scheduleRefreshRetry(handle, { trigger, onWarn: options.onWarn, sync: options.sync });
+        scheduleRefreshRetry(handle, { trigger, onWarn: options.onWarn, sync: options.sync, notBeforeMs: summary?.timing?.retryNotBeforeMs });
       }
     },
     (error) => {
@@ -1968,7 +2053,7 @@ export async function maybeAutoRefresh(db, options = {}) {
         }
       }
       if (error.code !== 'PUBLICATION_OUTCOME_UNKNOWN') {
-        scheduleRefreshRetry(handle, { trigger, onWarn: options.onWarn, sync: options.sync });
+        scheduleRefreshRetry(handle, { trigger, onWarn: options.onWarn, sync: options.sync, notBeforeMs: error.retryNotBeforeMs });
       }
     },
   );

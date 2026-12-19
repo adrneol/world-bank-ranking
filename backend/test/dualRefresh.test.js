@@ -305,3 +305,66 @@ test('a stale peer shares a newly acquired source revision with the fresh servin
     assert.deepEqual(await values(f.sqlite),await values(f.turso));
   } finally { await f.close(); }
 });
+
+test('the first store respects the other store’s committed vintage before publishing', async () => {
+  const f=await pair();
+  try {
+    stub.reset(); stub.setSeriesLastUpdated('2026-11-11');
+    await ingest.refreshData({...request,db:f.sqlite});
+    stub.setSeriesLastUpdated('2026-12-16');
+    await ingest.refreshData({...request,db:f.turso});
+    const previous=[await values(f.sqlite),await values(f.turso)];
+    const success=[(await ingest.getCacheStatus(f.sqlite)).lastSuccessAt,(await ingest.getCacheStatus(f.turso)).lastSuccessAt];
+    stub.reset();stub.setSeriesLastUpdated('2026-11-11');
+    await assert.rejects(ingest.refreshData({...request,db:f.sqlite,sync:f.sync}),/older than the committed/);
+    assert.deepEqual(await values(f.sqlite),previous[0]);
+    assert.deepEqual(await values(f.turso),previous[1]);
+    assert.equal((await ingest.getCacheStatus(f.sqlite)).lastSuccessAt,success[0]);
+    assert.equal((await ingest.getCacheStatus(f.turso)).lastSuccessAt,success[1]);
+    assert.equal(stub.requestCount(),5,'one targeted vintage recheck, no duplicate peer acquisition');
+    stub.reset();stub.setSeriesLastUpdated('2026-12-16');
+    await ingest.refreshData({...request,db:f.sqlite,sync:f.sync});
+    assert.deepEqual(await values(f.sqlite),await values(f.turso));
+  } finally {stub.reset();await f.close();}
+});
+
+test('two fresh stores with divergent committed vintages reconcile once without a TTL hot loop', async () => {
+  const f=await pair();
+  try {
+    stub.reset();stub.setSeriesLastUpdated('2026-11-11');
+    await ingest.refreshData({db:f.sqlite});
+    stub.setSeriesLastUpdated('2026-12-16');
+    await ingest.refreshData({db:f.turso});
+    assert.ok((await ingest.getCacheStatus(f.sqlite)).fresh && (await ingest.getCacheStatus(f.turso)).fresh);
+    stub.reset();stub.setSeriesLastUpdated('2026-12-16');
+    assert.equal((await ingest.maybeAutoRefresh(f.sqlite,{sync:f.sync,checkReplica:true})).reason,'replica-divergent');
+    await waitIdle();
+    assert.deepEqual(await values(f.sqlite),await values(f.turso));
+    assert.equal(f.sync.targets.sqlite.rowsUpserted,0);
+    assert.equal(f.sync.targets.turso.rowsUpserted,0);
+    stub.reset();
+    assert.equal((await ingest.maybeAutoRefresh(f.sqlite,{sync:f.sync,checkReplica:true})).triggered,false);
+    assert.equal(stub.requestCount(),0);
+  } finally {stub.reset();await f.close();}
+});
+
+test('source deadline preserves both generations and defers automatic acquisition until Retry-After', async () => {
+  const f=await pair();
+  const options={...request,indicators:['nominal_current','total_current']};
+  try {
+    stub.reset();await ingest.refreshData({...options,db:f.sqlite,sync:f.sync});
+    await backdate(f.sqlite);await backdate(f.turso);
+    const before=await values(f.sqlite);
+    stub.reset();stub.failNextMatching({substring:'/country/all/indicator/NY.GDP.MKTP.CD',status:429,times:1,retryAfter:60});
+    const started=Date.now();
+    const result=await ingest.refreshData({...options,db:f.sqlite,sync:f.sync,sourceDeadlineAt:performance.now()+10000});
+    assert.equal(result.status,'partial');
+    assert.equal(result.rowsUpserted,0);
+    assert.ok(f.sync.pending.retryNotBeforeMs>=started+60000);
+    assert.deepEqual(await values(f.sqlite),before);
+    assert.deepEqual(await values(f.turso),before);
+    stub.reset();
+    assert.equal((await ingest.maybeAutoRefresh(f.sqlite,{sync:f.sync,checkReplica:true,ignoreCooldown:true})).reason,'source-retry-deferred');
+    assert.equal(stub.requestCount(),0);
+  } finally {stub.reset();await f.close();}
+});

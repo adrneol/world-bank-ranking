@@ -41,6 +41,15 @@ export class WorldBankPayloadError extends Error {
   }
 }
 
+/** A refresh has used its bounded source-acquisition window. */
+class WorldBankAcquisitionDeadline extends Error {
+  constructor(retryNotBeforeMs = 0) {
+    super('World Bank source acquisition window expired.');
+    this.code = 'SOURCE_ACQUISITION_DEADLINE';
+    this.retryNotBeforeMs = retryNotBeforeMs;
+  }
+}
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Exponential backoff with jitter, so parallel callers do not synchronise. */
@@ -177,9 +186,13 @@ export async function getWithRetry(url, options = {}) {
   let lastError;
 
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    const remaining = (options.deadlineAt ?? Infinity) - performance.now();
+    if (remaining <= 0) throw new WorldBankAcquisitionDeadline();
     try {
       options.onAttempt?.();
-      return await fetchJson(url, { timeoutMs });
+      const started = performance.now();
+      try { return await fetchJson(url, { timeoutMs: Math.min(timeoutMs, remaining) }); }
+      finally { options.onTiming?.({ httpMs: performance.now() - started }); }
     } catch (error) {
       lastError = error;
 
@@ -197,7 +210,12 @@ export async function getWithRetry(url, options = {}) {
         (typeof error.status === 'number' && error.status >= 500) ||
         error.status === undefined; // network-level failure
 
-      if (!retryable || attempt === maxRetries) break;
+      if (!retryable) break;
+      if (attempt === maxRetries) {
+        const deferMs = retryAfterDelayMs(error.retryAfter);
+        if (Number.isFinite(deferMs) && deferMs > 0) error.retryNotBeforeMs = Date.now() + deferMs;
+        break;
+      }
 
       // Honour Retry-After when present, otherwise back off exponentially.
       const retryAfterHeader = error.retryAfter;
@@ -206,11 +224,17 @@ export async function getWithRetry(url, options = {}) {
         waitMs = Math.max(waitMs, retryAfterDelayMs(retryAfterHeader));
       }
 
+      if (waitMs > 2_147_483_647 || waitMs >= (options.deadlineAt ?? Infinity) - performance.now()) {
+        throw new WorldBankAcquisitionDeadline(retryAfterHeader ? Date.now() + waitMs : 0);
+      }
+
       if (typeof options.onRetry === 'function') {
         options.onRetry({ attempt: attempt + 1, maxRetries, waitMs, error, url });
       }
 
+      const waiting = performance.now();
       await sleep(waitMs);
+      options.onTiming?.({ backoffMs: performance.now() - waiting });
     }
   }
 

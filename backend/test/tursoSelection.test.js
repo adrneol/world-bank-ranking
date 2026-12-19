@@ -91,10 +91,19 @@ test('bulk observation upserts preserve exact values with bounded multi-row stat
     const counters=measured.snapshot();
     assert.equal(counters.observationRowsAffected,1950);
     assert.equal(counters.observationStatements,20);
+    assert.equal(counters.batches,4,'local transport retains the measured SQLite batch size');
     assert.equal(counters.commits,1);
     const stored=(await db.execute('SELECT country_id,year,value,value_raw,wb_last_updated FROM observations ORDER BY country_id,year')).rows;
     assert.deepEqual(stored.map(row=>[row.country_id,row.year,row.value,row.value_raw,row.wb_last_updated]),
       rows.map(row=>[row.countryId,row.year,row.value,row.valueRaw,row.wbLastUpdated]));
+    measured.reset();
+    await repo.transaction(measured.db, tx => repo.upsertObservationsInner(tx, rows, null,
+      repo.observationTransportBatchRows({protocol:'http'})));
+    const remoteShape=measured.snapshot();
+    assert.equal(remoteShape.batches,1);
+    assert.equal(remoteShape.observationStatements,20);
+    assert.equal(remoteShape.observationRowsAffected,1950);
+    assert.equal(remoteShape.commits,1);
     console.log(JSON.stringify({scenario:'bulk upsert',elapsedMs,...counters}));
   } finally {db.close();}
 });

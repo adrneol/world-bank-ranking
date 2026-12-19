@@ -316,6 +316,24 @@ export async function listIndicators(db) {
   return queryAll(db, 'SELECT * FROM indicators ORDER BY id');
 }
 
+/** Independent catalog reads used once per refresh target. */
+export async function getRefreshCatalog(db) {
+  const [countries, indicators] = await batchGet(db, [
+    { sql: 'SELECT * FROM countries ORDER BY name' },
+    { sql: 'SELECT * FROM indicators ORDER BY id' },
+  ]);
+  return { countries, indicators };
+}
+
+/** Highest committed vintage per requested indicator/range, independent of dataset-wide MAX. */
+export async function getRefreshVintageFloors(db, metricKeys, startYear, endYear) {
+  if (!metricKeys.length) return [];
+  return queryAll(db, `SELECT i.metric_key AS metricKey, MAX(o.wb_last_updated) AS vintage
+    FROM indicators i JOIN observations o ON o.indicator_id=i.id
+    WHERE i.metric_key IN (${metricKeys.map(() => '?').join(',')}) AND o.year BETWEEN ? AND ?
+    GROUP BY i.metric_key`, [...metricKeys, startYear, endYear]);
+}
+
 // ============================================================
 // observations
 // ============================================================
@@ -364,6 +382,10 @@ export async function upsertObservation(db, { countryId, indicatorId, year, valu
   await invalidateDatasetState(db);
 }
 
+export function observationTransportBatchRows(client) {
+  return ['http', 'ws'].includes(client.protocol) ? 2000 : 500;
+}
+
 /**
  * Bulk upsert observations without opening a transaction (for use inside a
  * publish transaction). Returns rows written.
@@ -373,7 +395,7 @@ export async function upsertObservation(db, { countryId, indicatorId, year, valu
  * upsert completes (the refresh loop clears each indicator's staged rows
  * right after publishing them).
  */
-export async function upsertObservationsInner(db, rows, mapRow = null) {
+export async function upsertObservationsInner(db, rows, mapRow = null, transportRows = 500) {
   const conflict = `
     ON CONFLICT(country_id, indicator_id, year) DO UPDATE SET
       value           = excluded.value,
@@ -381,8 +403,9 @@ export async function upsertObservationsInner(db, rows, mapRow = null) {
       wb_last_updated = excluded.wb_last_updated,
       fetched_at      = excluded.fetched_at
   `;
-  // Keep the existing transport bound of 500 rows, but prepare one SQL
-  // statement per 100 rows (700 parameters, below SQLite's 999 legacy limit).
+  // Keep SQLite's established 500-row batches. Network clients use bounded
+  // 2,000-row transport batches, with the same 100-row SQL statements
+  // (700 parameters, below SQLite's 999 legacy limit).
   // Delta planning upstream still determines the exact writes; no live
   // observation outside these rows is touched.
   const argsFor = (row) => {
@@ -402,9 +425,9 @@ export async function upsertObservationsInner(db, rows, mapRow = null) {
         nowIso(),
       ];
   };
-  for (let offset = 0; offset < rows.length; offset += 500) {
+  for (let offset = 0; offset < rows.length; offset += transportRows) {
     const statements = [];
-    const end = Math.min(offset + 500, rows.length);
+    const end = Math.min(offset + transportRows, rows.length);
     for (let start = offset; start < end; start += 100) {
       const part = rows.slice(start, Math.min(start + 100, end));
       statements.push({
@@ -421,7 +444,7 @@ export async function upsertObservationsInner(db, rows, mapRow = null) {
 /** Bulk upsert observations in one transaction. Returns rows written. */
 export function upsertObservations(db, rows) {
   return transaction(db, async (tx) => {
-    const n = await upsertObservationsInner(tx, rows);
+    const n = await upsertObservationsInner(tx, rows, null, observationTransportBatchRows(db));
     // Outside the O7 publish: invalidate derived metadata (see upsertCountry).
     await invalidateDatasetState(tx);
     return n;
@@ -510,14 +533,14 @@ export async function getObservation(db, countryId, indicatorId, year) {
  *
  * @returns {{countryId:string, year:number, value:number, valueRaw:string|null, wbLastUpdated:string|null}[]}
  */
-export async function getObservationsForCompare(db, indicatorId, startYear, endYear) {
+export async function getObservationsForCompare(db, indicatorId, startYear, endYear, { ordered = true } = {}) {
   return queryAll(
     db,
     `SELECT country_id AS countryId, year, value, value_raw AS valueRaw,
             wb_last_updated AS wbLastUpdated
        FROM observations
        WHERE indicator_id = ? AND year BETWEEN ? AND ?
-       ORDER BY country_id, year`,
+       ${ordered ? 'ORDER BY country_id, year' : ''}`,
     [indicatorId, startYear, endYear],
   );
 }
@@ -1446,13 +1469,14 @@ export function parseProgressSummary(value) {
  */
 export async function upsertIngestYearStatsInner(db, runId, rows) {
   if (!Array.isArray(rows) || rows.length === 0) return 0;
-  const statement = `
+  const columns = `
     INSERT INTO ingest_year_stats (
       fetch_run_id, metric_key, indicator_code, year,
       rows_received, rows_with_value, rows_written, rows_null_skipped,
       rows_non_finite_skipped, rows_invalid_year, rows_blank_iso3_skipped,
       rows_aggregate_excluded, rows_aggregate_stored, rows_unknown_country
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES`;
+  const conflict = `
     ON CONFLICT(fetch_run_id, metric_key, year) DO UPDATE SET
       indicator_code          = excluded.indicator_code,
       rows_received           = excluded.rows_received,
@@ -1466,22 +1490,8 @@ export async function upsertIngestYearStatsInner(db, runId, rows) {
       rows_aggregate_stored   = excluded.rows_aggregate_stored,
       rows_unknown_country    = excluded.rows_unknown_country
   `;
-  // Phase 6C O1: rows with missing years are skipped by the builder
-  // (returning null), so no placeholder statements are materialized.
-  // NOTE: batchRun counts executed statements; the return below recounts
-  // writable rows to preserve the historical return contract.
-  let writable = 0;
-  for (const row of rows) {
-    if (row?.year !== null && row?.year !== undefined) writable += 1;
-  }
-  await batchRun(
-    db,
-    rows,
-    {
-      sql: statement,
-      build: (row) => {
-        if (row?.year === null || row?.year === undefined) return null;
-        return [
+  const writable = rows.filter(row => row?.year !== null && row?.year !== undefined);
+  const argsFor = row => [
           runId,
           row.metricKey,
           nz(row.indicatorCode),
@@ -1496,11 +1506,20 @@ export async function upsertIngestYearStatsInner(db, runId, rows) {
           row.rowsAggregateExcluded ?? 0,
           row.rowsAggregateStored ?? 0,
           row.rowsUnknownCountry ?? 0,
-        ];
-      },
-    },
-  );
-  return writable;
+  ];
+  // 50 rows × 14 parameters per statement; one bounded transport batch
+  // for each 500 audit rows, without losing any per-year counters.
+  for (let offset = 0; offset < writable.length; offset += 500) {
+    const statements = [];
+    const end = Math.min(offset + 500, writable.length);
+    for (let start = offset; start < end; start += 50) {
+      const part = writable.slice(start, Math.min(start + 50, end));
+      statements.push({ sql: `${columns} ${part.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ')} ${conflict}`,
+        args: part.flatMap(argsFor) });
+    }
+    await batchRun(db, statements);
+  }
+  return writable.length;
 }
 
 /**
@@ -1753,26 +1772,26 @@ export function parseDatasetYears(state) {
 /**
  * Exact scan-derived dataset state (one-time bootstrap, shadow-equivalence
  * validation, and changed-refresh maintenance inside the publish tx).
- * Runs COUNT(*) + MAX(fetched_at) + MAX(wb_last_updated) + the shared
- * available-years group-by — the same statements the legacy paths run.
+ * Derives COUNT(*) + MAX(fetched_at) + MAX(wb_last_updated) in one scan,
+ * and batches it with the indicator catalog and shared available-years group-by.
  *
- * The vintage is scanned from the observations table DIRECTLY
- * (scanMaxWbLastUpdated). It is never taken from the cached dataset_state
+ * The vintage is scanned from the observations table directly.
+ * It is never taken from the cached dataset_state
  * row: deriving a field from the cache that holds that same field makes the
  * cache self-perpetuating and freezes the reported vintage across upstream
  * releases.
  */
 export async function computeDatasetState(db) {
-  const observationCount = await countObservations(db);
-  const maxFetchedRow = await queryGet(db, 'SELECT MAX(fetched_at) AS t FROM observations');
-  const maxWbLastUpdated = await scanMaxWbLastUpdated(db);
-  const indicators = await listIndicators(db);
-  const rows = await queryAll(db, AVAILABLE_YEARS_GROUP_SQL);
+  const [[totals], indicators, rows] = await batchGet(db, [
+    { sql: 'SELECT COUNT(*) AS n, MAX(fetched_at) AS t, MAX(wb_last_updated) AS vintage FROM observations' },
+    { sql: 'SELECT * FROM indicators ORDER BY id' },
+    { sql: AVAILABLE_YEARS_GROUP_SQL },
+  ]);
   const payload = buildYearsPayload(indicators, rows);
   return {
-    observationCount,
-    maxFetchedAt: maxFetchedRow?.t ?? null,
-    maxWbLastUpdated,
+    observationCount: totals.n,
+    maxFetchedAt: totals.t ?? null,
+    maxWbLastUpdated: totals.vintage ?? null,
     yearsJson: JSON.stringify({ perMetric: payload.perMetric, years: payload.years }),
   };
 }
