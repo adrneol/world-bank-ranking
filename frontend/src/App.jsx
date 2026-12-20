@@ -21,7 +21,6 @@ import {
   resolveMetricKey,
   subjectOf,
 } from './config/metrics.js';
-import { entityToSpec } from './components/entities.js';
 import MetricPicker from './components/MetricPicker.jsx';
 import { SearchableSelect } from './components/controls.jsx';
 import { Field } from './components/ui.jsx';
@@ -620,20 +619,6 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  // Deep link from subject views (e.g. FX cross-rate): prefill the Compare
-  // builder with two entities and a metric, then switch to the workspace.
-  const openCompareWith = useCallback((entityAObj, entityBObj, metric) => {
-    setFilters((prev) => ({
-      ...prev,
-      cmpEntityA: entityToSpec(entityAObj) || prev.cmpEntityA,
-      cmpEntityB: entityToSpec(entityBObj) || prev.cmpEntityB,
-      cmpLabelA: entityAObj?.kind === 'custom_group' ? (entityAObj.label ?? '') : '',
-      cmpLabelB: entityBObj?.kind === 'custom_group' ? (entityBObj.label ?? '') : '',
-      ...(metric ? { cmpMetric: metric } : {}),
-      view: 'compare',
-    }));
-  }, []);
-
   // Adopted refresh generation (R-04): the fingerprint of the dataset the
   // visible views were built from. Declared before handleRefreshed so the
   // manual-refresh path can adopt the new generation without rediscovery.
@@ -921,7 +906,7 @@ export default function App() {
           ) : null}
           {researchReady && effective.country && view === 'overview' ? (
             <>
-              <Overview year={effective.year} referenceYear={automaticYear(filters.year) ? null : effective.year} subject={effective.subject} metricKey={effective.metric} country={effective.country} focusName={effective.focusName} availableYears={countryYears} metricYears={{...yearsData?.perMetric,[effective.metric]:countryYears}} yearDomain={yearAvailability.data?.yearDomain} onCompareEntities={openCompareWith} />
+              <Overview year={effective.year} referenceYear={automaticYear(filters.year) ? null : effective.year} subject={effective.subject} metricKey={effective.metric} country={effective.country} focusName={effective.focusName} availableYears={countryYears} metricYears={{...yearsData?.perMetric,[effective.metric]:countryYears}} yearDomain={yearAvailability.data?.yearDomain} />
               <YearComparison year={effective.year} subject={effective.subject} country={effective.country} />
             </>
           ) : null}

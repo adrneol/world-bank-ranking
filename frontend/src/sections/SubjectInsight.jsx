@@ -209,7 +209,7 @@ function IndexPanel({ metricKey, country, focusName, startYear, endYear }) {
   );
 }
 
-function FxPanel({ metricKey, country, focusName, startYear, endYear, onCompareEntities }) {
+function FxPanel({ metricKey, country, focusName, startYear, endYear }) {
   const fx = useYearly({ metricKey, country, startYear, endYear, subject: 'exchange' });
   const title = metricTitle(metricKey);
   if (fx.loading) return <p className="status status-loading" role="status">Loading exchange-rate analysis…</p>;
@@ -271,15 +271,6 @@ function FxPanel({ metricKey, country, focusName, startYear, endYear, onCompareE
           />
         </ChartCard>
       ) : null}
-      <p>
-        <button
-          type="button"
-          className="btn btn-secondary"
-          onClick={() => onCompareEntities?.({ kind: 'country', iso3: country }, { kind: 'country', iso3: 'DEU' }, metricKey)}
-        >
-          Open cross-rate in Compare
-        </button>
-      </p>
       <MethodologyPanel
         indicatorCode={fx.data?.metricInfo?.[metricKey]?.indicatorCode}
         derived="Annual movement via declared YoY; cross-rates via generic compare (cross_rate)"
@@ -289,7 +280,7 @@ function FxPanel({ metricKey, country, focusName, startYear, endYear, onCompareE
   );
 }
 
-export default function SubjectInsight({ metricKey, country, focusName, year, availableYears, realSubject = 'gdp_total', onCompareEntities }) {
+export default function SubjectInsight({ metricKey, country, focusName, year, availableYears, realSubject = 'gdp_total' }) {
   const caps = metricCapabilities(metricKey);
   const endYear = year;
   const startYear =
@@ -306,7 +297,7 @@ export default function SubjectInsight({ metricKey, country, focusName, year, av
     return <IndexPanel metricKey={metricKey} country={country} focusName={focusName} startYear={startYear} endYear={endYear} />;
   }
   if (caps.observationType === 'QUOTED_RATE') {
-    return <FxPanel metricKey={metricKey} country={country} focusName={focusName} startYear={startYear} endYear={endYear} onCompareEntities={onCompareEntities} />;
+    return <FxPanel metricKey={metricKey} country={country} focusName={focusName} startYear={startYear} endYear={endYear} />;
   }
   return null;
 }

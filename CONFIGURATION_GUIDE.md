@@ -99,7 +99,7 @@ Each key names the World Bank series for one metric. **Production always uses th
 
 | Variable | Purpose | Template default | Code default |
 |---|---|---|---|
-| `ALLOW_DEV_HOOKS` | Enables `/api/dev/*` fault-injection routes only when exactly `1` **and** `NODE_ENV` is not `production` | `0` | disabled. In production these routes do not exist (404) |
+| `ALLOW_DEV_HOOKS` | Enables development-only fault-injection routes (`GET /api/dev/db-state`, `POST /api/dev/db-fail-primary`, `POST /api/dev/db-heal-primary`) only when exactly `1` **and** `NODE_ENV` is not `production`; read at app creation (restart required). Usage, auth caveats and recovery steps: [CLI Reference — Development-only fault injection](docs/CLI_REFERENCE.md#development-only-fault-injection-http-not-cli-tasks) | `0` | disabled. In production these routes do not exist (404) even when set to `1` |
 
 ## Frontend — runtime and build
 

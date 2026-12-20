@@ -23,6 +23,41 @@ Every supported command, with working directory, preconditions and side effects.
 
 Authorisation: HTTP refresh requires `REFRESH_ADMIN_TOKEN` when configured on the backend (blank = open, local development only). The token is never printed by the CLI.
 
+## Development-only fault injection (HTTP, not CLI tasks)
+
+> These are **not** operator commands. They are local-development HTTP endpoints for rehearsing Turso failover against a disposable instance. Never use them on a production or shared instance.
+
+**Enable:** the routes are registered only when the backend process starts with `ALLOW_DEV_HOOKS=1` (exactly the string `1`) **and** `NODE_ENV` is not `production` (`backend/src/server.js`). Set it in the backend process environment (or its local `.env`), then (re)start the backend — the flag is read when the app is created. A boot warning (`DEV HOOKS ENABLED …`) confirms activation. **Disable:** set `ALLOW_DEV_HOOKS=0` (or remove it) and restart; the routes then return 404. **Production:** even with `ALLOW_DEV_HOOKS=1`, production processes never register these routes (404) — verified by `backend/test/runtimeFailover.test.js`.
+
+**Authentication/trusted ingress:** the handlers themselves perform no token check. The backend’s trusted-ingress gate still applies: when `API_PROXY_SECRET` is configured, unsigned direct calls are rejected (403) before reaching them, and the frontend forwarder’s allowlist does **not** include `/api/dev/*` (404 via the website). Practical local use therefore means a disposable local backend **without** `API_PROXY_SECRET` (blank), on a fixture/copy database — e.g.:
+
+```powershell
+# Terminal 1 — disposable local instance (PowerShell, backend/)
+$env:ALLOW_DEV_HOOKS = "1"
+$env:NODE_ENV = "development"
+$env:API_PROXY_SECRET = ""
+$env:DB_MODE = "turso"   # primary must be a healthy Turso handle to arm
+npm run dev
+```
+
+| Endpoint | Method | Payload | Success | Errors |
+|---|---|---|---|---|
+| `/api/dev/db-state` | GET | — | `{policyMode, active, label, armed}` | 404 when hooks disabled/production |
+| `/api/dev/db-fail-primary` | POST | none (body ignored; send `{}` if your client requires one) | `{armed: true}` — every statement on the live Turso handle now throws a transport-class 503 | 409 `DEV_ALREADY_ARMED`; 409 `DEV_NOT_PRIMARY` (active handle is not a healthy Turso primary) |
+| `/api/dev/db-heal-primary` | POST | none | `{healed: true}` — original handle methods restored (recovery policy then promotes back on its own; healing does not switch handles) | 409 `DEV_NOT_ARMED` |
+
+**Rehearsal sequence (PowerShell):**
+
+```powershell
+$base = "http://localhost:3001"
+Invoke-RestMethod "$base/api/dev/db-state"                 # confirm policyMode/active + armed=false
+Invoke-RestMethod -Method Post "$base/api/dev/db-fail-primary" -ContentType "application/json" -Body "{}"
+Invoke-RestMethod -Method Post "$base/api/dev/db-heal-primary" -ContentType "application/json" -Body "{}"  # always heal afterwards
+Invoke-RestMethod "$base/api/dev/db-state"                 # armed=false again
+```
+
+While armed, analytical requests fail over to the local SQLite fallback through the normal middleware (the harness test asserts `/api/years` still returns 200 from fallback with `isFallback=true`). After healing, leave `ALLOW_DEV_HOOKS` unset/`0` and restart to remove the routes entirely. Never arm against a primary serving real users.
+
 ## Database verification, snapshots, audits
 
 | Command (cwd) | Args | Side effects | Exit codes |
