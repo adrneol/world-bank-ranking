@@ -416,6 +416,56 @@ export const BASIS_GUIDE = Object.freeze({
     distinct: 'Typical-year scale vs cumulative total.',
     caveats: Object.freeze([]),
   }),
+  // ---------------- Compare-only operations (documented in the same format) ----------------
+  absolute_change: Object.freeze({
+    how: 'Subtracts the earlier endpoint from the later endpoint (B − A) in the metric’s own unit. A zero result means the endpoints were equal — it is a real value, never missing data.',
+    period: 'Endpoints A and C when Year C is supplied, otherwise A and B; intermediates are not used. An unused Year B is reported as ignored, never silently dropped.',
+    eligibility: 'Both endpoints valid and finite. Offered only where the registry declares ABSOLUTE change.',
+    distinct: 'Keeps the metric’s unit, unlike percent change. For percentage rates use Percentage-point change; for indexes use Index-point change.',
+    caveats: Object.freeze(['Absolute change is scale-sensitive: large economies usually show larger absolute GDP changes.']),
+  }),
+  pp_change: Object.freeze({
+    how: 'Subtracts one annual percentage rate from another (B − A), expressed in percentage points: 3.0% → 1.5% is −1.5 percentage points, never −50%.',
+    period: 'Endpoints A and C when Year C is supplied, otherwise A and B.',
+    eligibility: 'Both endpoints valid, including zero or negative rates (deflation is data). Offered only for RATE metrics declaring PP.',
+    distinct: 'The correct difference for rates already measured in percent; percent change would misstate it.',
+    caveats: Object.freeze(['Do not attach a percent sign to a percentage-point difference.']),
+  }),
+  index_point_change: Object.freeze({
+    how: 'Subtracts one index value from another (B − A) in index points: 105 → 110 is +5 index points.',
+    period: 'Endpoints A and C when Year C is supplied, otherwise A and B.',
+    eligibility: 'Both endpoints valid. Offered only for INDEX metrics declaring INDEX_POINT change.',
+    distinct: 'Index points are not percentage points and not percent: the index level retains its own reference base.',
+    caveats: Object.freeze(['Index levels remain within-country measures; a point difference does not make levels comparable across countries.']),
+  }),
+  cagr: Object.freeze({
+    how: 'Compound annual growth rate: the constant yearly rate that carries A to B over the interval, ((B/A)^(1/years) − 1) × 100. Annualized, so different interval lengths compare like-for-like.',
+    period: 'Endpoints only; intermediate years are not required. Years are the calendar distance between endpoints.',
+    eligibility: 'Positive interval, valid endpoints, start strictly greater than zero; a zero or negative start, or a negative end, is unavailable (never −100% by invention).',
+    distinct: 'Annualized growth vs total percent change over the whole span. Specialist CAGR bases (trade) state the same formula under their Movement labels.',
+    caveats: Object.freeze(['CAGR is a smoothed endpoint rate: it ignores everything between the endpoints.', 'In Movement, FX and Population CAGR are display-only companions; this entry documents the Compare CAGR operation.']),
+  }),
+  cross_rate: Object.freeze({
+    how: 'Divides the first economy’s LCU-per-USD rate by the second’s (A_per_USD / B_per_USD), giving units of currency A per unit of currency B for the same year.',
+    period: 'Single selected year; both legs must be the same year.',
+    eligibility: 'Two countries with valid official rates under the LCU-per-USD quotation; the denominator leg must be non-zero. Not offered for aggregates or custom groups.',
+    distinct: 'The only Compare operation that converts between two non-USD currencies; it ranks nothing.',
+    caveats: Object.freeze(['Nominal bilateral conversion only — not purchasing-power parity and not a competitiveness measure.', 'Redenomination breaks in either leg break comparability.']),
+  }),
+  period_total_growth: Object.freeze({
+    how: 'Sums each adjacent period [A, B) and [B, C), then takes the percent change between the two totals: ((sumB/sumA) − 1) × 100.',
+    period: 'Two adjacent half-open periods sharing boundary B; the boundary year belongs only to the second period.',
+    eligibility: 'SUM-capable flow metrics only; every required year in both periods valid; first total strictly positive with no sign change between totals.',
+    distinct: 'Compares accumulated flows period-over-period, unlike endpoint percent change which compares single years.',
+    caveats: Object.freeze(['Period totals are summed flows, never stocks.', 'Missing years make the comparison unavailable — periods are never partially summed.']),
+  }),
+  segmented_growth: Object.freeze({
+    how: 'Computes the ordinary percent change separately for A→B and B→C (with A→C as context), each segment reported in percent on one shared universe.',
+    period: 'Three years A, B, C in order; B partitions the analysis. Without C a segmented comparison cannot be formed.',
+    eligibility: 'PERCENT-capable metrics; valid endpoints per segment with positive bases and no sign change; like-for-like additionally requires the frozen common universe (see Observed vs Like-for-like).',
+    distinct: 'Shows whether growth accelerated or slowed between segments, instead of one blended rate for the whole span.',
+    caveats: Object.freeze(['Segment percentages are not annualized and do not compound into the A→C percent by addition.']),
+  }),
 });
 
 export default { FAMILY_GUIDE, METRIC_SOURCES, BASIS_GUIDE };

@@ -1,0 +1,35 @@
+# Operations Guide
+
+Day-to-day operation of a local or hosted instance. Items marked **[owner approval]** change live data, credentials, or remote state — do not improvise them.
+
+## Normal operation
+
+1. **Daily health:** open Status (serving store, vintage, generation, last success, lock state) or run `npm run db:verify` in `backend/`. Healthy = both configured stores `available: true`, locks free, `lastSuccessAt` within `CACHE_TTL_HOURS`, vintages equal across stores.
+2. **Automatic TTL:** with `WB_AUTO_REFRESH_ON_STALE=1` the running backend checks on its 60s maintenance cadence and refreshes stale stores (both targets) through the shared lock/cooldown machinery. No user action needed; ordinary page views never trigger ingestion.
+3. **Manual refresh [owner approval for live stores]:** backend running → `npm run refresh:http`. Success prints run id, retrieved/upserted/skipped-unchanged and per-target state (`current` expected). `0 upserts` on an unchanged dataset is a healthy no-op. Exit `2` means a refresh is already running — wait, don’t retry-loop.
+4. **Full equivalence check:** `npm run db:verify -- --compare` before releases, after failovers, and after any refresh that reported a non-`current` target. `identical: true` + matching fingerprints is the pass condition; differing generation numbers alone are **not** a failure.
+
+## Backups and snapshots
+
+```powershell
+cd backend
+npm run db:snapshot -- --out <path-to-new-file.db>
+```
+
+This is the supported consistent-copy method (`VACUUM INTO` + quick_check). Never copy `.db-wal`/`.db-shm` files manually. Keep snapshots off the public repo (content is public WDI data, but operational files stay private by policy). Turso backups use Turso’s own tooling **[owner approval]**.
+
+## Restart and configuration changes
+
+Edit `.env`, then restart the backend (values load at startup); frontend `VITE_*` changes need a rebuild/redeploy. Safe restart = stop process (clean DB close), start, confirm `/api/health` ready + Status generation unchanged-or-advanced-as-expected. Credential rotation **[owner approval + coordinated change]**: update every consumer together (backend env, frontend-function runtime for `API_PROXY_SECRET`, Turso console for `TURSO_AUTH_TOKEN`, clients holding `REFRESH_ADMIN_TOKEN`), restart/redeploy, then verify health + one authorized refresh. Old tokens are compromised as soon as any copy was published.
+
+## Failure playbooks (summary — details in Troubleshooting)
+
+- **Refresh failed/partial, app still serving old data:** normal protective behaviour. Read latest-run reason in Status/`db:verify`; check World Bank reachability (`audit:live` is read-only) and lock state; retry via `refresh:http` only after the cause clears. Never delete the DB or clear locks manually.
+- **Turso unreachable:** fallback serving continues if configured; recovery probes/reconcile run automatically within configured cooldowns. Fix Turso-side cause, then verify with `--compare`.
+- **Stale SQLite only:** peer checks run on maintenance; if the serving store is fresh the peer is still checked. Force nothing — authorized `refresh:http` reconciles both.
+- **Vintage/generation mismatch:** expected transiently during dual publication. Judge by `--compare` content equality, not counters.
+- **Interrupted refresh (process killed):** lock recovery is recorded at boot/next acquire (`releaseStaleRefreshLock` path); the last committed dataset stays intact. Verify, then refresh if still stale.
+
+## Monitoring signals worth attention
+
+Repeated `partial`/`failed` runs, `Retry-After` deferrals piling up, vintage regression refusals, failover flip-flopping, or `db:verify` unavailable stores. Each has a Status/run-record explanation — start there, not with restarts.

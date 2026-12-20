@@ -150,9 +150,86 @@ export function gdpBasesForMetric(metric) {
   return bases;
 }
 
-/** Bases for one metric: backend catalog when present, GDP-generic otherwise. */
+/**
+ * Compare-only operations (backend COMPARE_ANALYSES in
+ * domain/compareAnalysis.js), derived from the metric's OWN declarations —
+ * the same capability gates the Compare workspace uses to offer them
+ * (frontend config/metrics.js operationsFor). These are documentation
+ * entries only: ids/labels/formulas mirror the implemented operations;
+ * unsupported combinations are never offered, fail-closed.
+ */
+export function compareBasesForMetric(metric, existingBases = []) {
+  if (!metric || typeof metric !== 'object') return [];
+  const declared = Array.isArray(metric.validChangeTypes) ? metric.validChangeTypes : [];
+  const period = Array.isArray(metric.periodAggregation) ? metric.periodAggregation : [];
+  const direction = metric.rankingDirection ?? 'DESC';
+  const rankWording = 'Compare orders entities by this result under the registry direction where a ranking applies.';
+  const hasCagrBasis = (existingBases ?? []).some((b) => String(b?.id ?? '').includes('cagr'));
+  const bases = [];
+  if (declared.includes('ABSOLUTE')) {
+    bases.push({
+      id: 'absolute_change', label: 'Absolute change',
+      description: 'Endpoint difference in the metric’s own unit (Compare).',
+      formula: 'B - A', rankable: true, rankDirection: direction, rankWording, requiresSequence: false,
+    });
+  }
+  if (declared.includes('PP')) {
+    bases.push({
+      id: 'pp_change', label: 'Percentage-point change',
+      description: 'Endpoint difference of a percentage rate, in percentage points (Compare).',
+      formula: 'B - A (percentage points)', unit: 'percentage points',
+      rankable: true, rankDirection: direction, rankWording, requiresSequence: false,
+    });
+  }
+  if (declared.includes('INDEX_POINT')) {
+    bases.push({
+      id: 'index_point_change', label: 'Index-point change',
+      description: 'Endpoint difference of an index, in index points (Compare).',
+      formula: 'B - A (index points)', unit: 'index points',
+      rankable: true, rankDirection: direction, rankWording, requiresSequence: false,
+    });
+  }
+  if (declared.includes('CAGR') && !hasCagrBasis) {
+    bases.push({
+      id: 'cagr', label: 'CAGR',
+      description: 'Compound annual growth rate between endpoints (Compare).',
+      formula: '((B / A) ^ (1 / years) - 1) * 100', unit: '%',
+      rankable: true, rankDirection: direction, rankWording, requiresSequence: false,
+    });
+  }
+  if (metric.observationType === 'QUOTED_RATE' && metric.quotation?.convention === 'LCU_PER_USD') {
+    bases.push({
+      id: 'cross_rate', label: 'Cross-rate',
+      description: 'Two official exchange rates combined into one bilateral conversion (Compare).',
+      formula: 'A_per_USD / B_per_USD', unit: 'LCU_A per LCU_B',
+      rankable: false, rankDirection: direction,
+      rankWording: 'Not ranked — a single conversion between the two selected currencies.',
+      requiresSequence: false,
+    });
+  }
+  if (period.includes('SUM')) {
+    bases.push({
+      id: 'period_total_growth', label: 'Growth in adjacent period totals',
+      description: 'Percent change between two adjacent period totals (Compare).',
+      formula: '((sumB / sumA) - 1) * 100 over [A, B) and [B, C)', unit: '%',
+      rankable: true, rankDirection: direction, rankWording, requiresSequence: true,
+    });
+  }
+  if (declared.includes('PERCENT')) {
+    bases.push({
+      id: 'segmented_growth', label: 'Segmented growth',
+      description: 'Separate percent changes for each segment A→B and B→C on one shared universe (Compare).',
+      formula: '((B / A) - 1) * 100 for A→B; ((C / B) - 1) * 100 for B→C', unit: '%',
+      rankable: true, rankDirection: direction, rankWording, requiresSequence: false,
+    });
+  }
+  return bases;
+}
+
+/** Bases for one metric: backend catalog when present, GDP-generic otherwise, plus Compare-operation documentation entries. */
 export function basesForMethodMetric(familyKey, metric) {
-  return catalogBases(metric) ?? (familyKey === 'gdp_per_capita' || familyKey === 'gdp_total' ? gdpBasesForMetric(metric) : []);
+  const base = catalogBases(metric) ?? (familyKey === 'gdp_per_capita' || familyKey === 'gdp_total' ? gdpBasesForMetric(metric) : []);
+  return [...base, ...compareBasesForMetric(metric, base)];
 }
 
 function cleanMetric(entry) {
@@ -210,4 +287,4 @@ export function buildMethodologyTree(payload) {
   }
 }
 
-export default { buildMethodologyTree, basesForMethodMetric, gdpBasesForMetric, FAMILY_SOURCES, GDP_BASIS_IDS };
+export default { buildMethodologyTree, basesForMethodMetric, gdpBasesForMetric, compareBasesForMetric, FAMILY_SOURCES, GDP_BASIS_IDS };

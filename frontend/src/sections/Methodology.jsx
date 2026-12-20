@@ -119,8 +119,14 @@ function BasisDetail({ family, metric, basis }) {
         ) : null}
         {guide?.eligibility ? <DetailRow label="Eligibility">{guide.eligibility}</DetailRow> : null}
         {!descriptiveIndex ? <DetailRow label="Observed vs Like-for-like">
-          Identical formulas on two universes: Observed (all eligible economies with required data) vs
-          Like-for-like (economies present in every compared period).
+          Identical formulas on two universes. Observed: each period uses every eligible economy holding
+          that period’s required data, so the population can change between periods. Like-for-like: one
+          frozen universe of economies present in every compared period, so composition never changes.
+          In Movement, like-for-like positions are derived comparisons inside that common universe —
+          not World Bank ranks. In Compare, like-for-like custom groups sum only members present in
+          every required year, and the observed-minus-like-for-like difference is reported separately
+          as the membership (coverage) effect; official aggregates are never compared like-for-like
+          against a country universe, because those populations are not comparable.
         </DetailRow> : null}
         {familyGuide?.universe && !descriptiveIndex ? <DetailRow label="Universe">{familyGuide.universe}</DetailRow> : null}
         <DetailRow label="Units">{basis.unit ?? metric.unit}</DetailRow>

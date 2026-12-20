@@ -66,8 +66,21 @@ __pycache__/
 
 # Benchmark results and engineering documentation
 /benchmarks/
-/docs/
+# New public docs/ is trackable; only pre-existing private evidence subdirs stay ignored
+/docs/final-release/
+/docs/phase51/
+!docs/assets/screenshots/coverage/
+!docs/assets/screenshots/coverage/*.png
 /OPTIMIZATION.md
 /PHASE_5_ACCEPTANCE.md
 /PHASE_5_1_RELEASE_CLOSURE.md
 /FINAL_RELEASE_REPORT.md
+
+# Private progress-tracking and handover packages (never published)
+/updates/
+
+# Private legacy archive of superseded development documentation (never published)
+/legacy/
+
+# Local AI agent skills (archived copies in legacy/; never published)
+/.agents/

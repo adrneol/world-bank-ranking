@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { basesForMethodMetric, buildMethodologyTree, FAMILY_SOURCES, gdpBasesForMetric } from './methodology.js';
+import { basesForMethodMetric, buildMethodologyTree, compareBasesForMetric, FAMILY_SOURCES, gdpBasesForMetric } from './methodology.js';
+import { BASIS_GUIDE } from './methodologyDetails.js';
 
 function metric(overrides = {}) {
   return {
@@ -66,8 +67,8 @@ describe('methodology tree', () => {
     const prices = tree.families.find((f) => f.key === 'prices');
     expect(prices.label).toBe('Prices');
     expect(prices.metrics).toHaveLength(1);
-    expect(prices.metrics[0].bases).toHaveLength(1);
-    expect(prices.metrics[0].bases[0].id).toBe('cpi_inflation_annual');
+    // Backend catalog basis first, then capability-gated Compare-operation entries (ABSOLUTE + PP declared).
+    expect(prices.metrics[0].bases.map((b) => b.id)).toEqual(['cpi_inflation_annual', 'absolute_change', 'pp_change']);
     expect(tree.methodology.pricesMovement).toBe('prices paragraph');
   });
 
@@ -106,8 +107,38 @@ describe('methodology tree', () => {
 
   it('prefers catalogs and never invents family bases', () => {
     const entry = { ...metric(), pricesBases: [{ id: 'x', label: 'X' }] };
-    expect(basesForMethodMetric('prices', entry)).toEqual([{ id: 'x', label: 'X' }]);
-    expect(basesForMethodMetric('prices', metric())).toEqual([]);
+    // Catalog basis stays first; capability-declared Compare entries follow it.
+    expect(basesForMethodMetric('prices', entry).map((b) => b.id)).toEqual(['x', 'absolute_change', 'pp_change']);
+    expect(basesForMethodMetric('prices', metric({ validChangeTypes: [] })).map((b) => b.id)).toEqual([]);
     expect(basesForMethodMetric('gdp_total', metric({ key: 't', subject: 'gdp_total' })).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('gates Compare-operation entries on the metric’s own declarations', () => {
+    const fx = compareBasesForMetric(metric({
+      observationType: 'QUOTED_RATE', quotation: { convention: 'LCU_PER_USD' },
+      validChangeTypes: ['ABSOLUTE', 'PERCENT', 'YOY'], periodAggregation: [],
+    }));
+    expect(fx.map((b) => b.id)).toEqual(['absolute_change', 'cross_rate', 'segmented_growth']);
+    const trade = compareBasesForMetric(
+      metric({ validChangeTypes: ['ABSOLUTE', 'PERCENT', 'YOY', 'CAGR'], periodAggregation: ['SUM', 'AVG'] }),
+      [{ id: 'exp_period_cagr' }],
+    );
+    // Existing specialist CAGR basis suppresses the generic Compare CAGR entry (no duplicate).
+    expect(trade.map((b) => b.id)).not.toContain('cagr');
+    expect(trade.map((b) => b.id)).toContain('period_total_growth');
+    const gdp = compareBasesForMetric(metric({ validChangeTypes: ['ABSOLUTE', 'PERCENT', 'YOY', 'CAGR'], periodAggregation: [] }));
+    expect(gdp.map((b) => b.id)).toEqual(['absolute_change', 'cagr', 'segmented_growth']);
+    expect(compareBasesForMetric(metric({ validChangeTypes: ['PP'] })).map((b) => b.id)).toEqual(['pp_change']);
+    expect(compareBasesForMetric(metric({ validChangeTypes: ['INDEX_POINT'] })).map((b) => b.id)).toEqual(['index_point_change']);
+    expect(compareBasesForMetric(null)).toEqual([]);
+  });
+
+  it('documents every Compare-operation basis id in BASIS_GUIDE', () => {
+    for (const id of ['absolute_change', 'pp_change', 'index_point_change', 'cagr', 'cross_rate', 'period_total_growth', 'segmented_growth']) {
+      const guide = BASIS_GUIDE[id];
+      expect(guide, `${id} needs a BASIS_GUIDE entry`).toBeTruthy();
+      expect(guide.how?.length).toBeGreaterThan(40);
+      expect(guide.eligibility?.length).toBeGreaterThan(20);
+    }
   });
 });
