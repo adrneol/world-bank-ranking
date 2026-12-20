@@ -2,16 +2,30 @@
 node_modules/
 **/node_modules/
 
-# Environment
+# Private environment files and deployment variants. Only public examples and
+# the checked-in Vite development defaults are allowed.
 .env
-backend/.env
-.env.local
-*.env.local
+.env.*
+*.env
+*.env.*
+!**/.env.example
+!frontend/.env.development
+
+# Private key and credential export files
+*.pem
+*.key
+*.p12
+*.pfx
 
 # Database (local cache of World Bank data)
 *.db
 *.db-wal
 *.db-shm
+*.db-journal
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
 backend/data/
 backend/*.db
 
@@ -56,8 +70,4 @@ __pycache__/
 /OPTIMIZATION.md
 /PHASE_5_ACCEPTANCE.md
 /PHASE_5_1_RELEASE_CLOSURE.md
-# Private deployment variants; public templates remain trackable.
-.env.*
-!**/.env.example
-!frontend/.env.development
 /FINAL_RELEASE_REPORT.md

@@ -13,6 +13,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { parseEnv } from 'node:util';
 
 import { ALL_METRIC_KEYS, CANONICAL_INDICATOR_CODES, FOCUS_COUNTRY, METRICS, METRIC_KEYS, SOURCE_INFO, config, getMetric, indicatorCodeFor } from '../src/config.js';
 
@@ -184,6 +185,34 @@ test('every active environment template key has one documented operational purpo
     assert.equal(keys.length,new Set(keys).size,`${file} has no duplicate active keys`);
     for(const key of keys) assert.ok(guide.includes(`\`${key}\``),`${key} is documented`);
   }
+});
+
+test('public environment templates are safe standalone defaults with the complete canonical registry', () => {
+  const backend = parseEnv(fs.readFileSync(path.join(backendRoot, '.env.example'), 'utf8'));
+  const frontendRoot = path.join(backendRoot, '..', 'frontend');
+  const frontend = parseEnv(fs.readFileSync(path.join(frontendRoot, '.env.example'), 'utf8'));
+  const development = parseEnv(fs.readFileSync(path.join(frontendRoot, '.env.development'), 'utf8'));
+
+  const indicators = Object.fromEntries(Object.entries(backend).filter(([key]) => /^WORLD_BANK_.*_INDICATOR$/.test(key)));
+  const expected = Object.fromEntries(Object.entries(CANONICAL_INDICATOR_CODES).map(([key, code]) => [`WORLD_BANK_${key.toUpperCase()}_INDICATOR`, code]));
+  assert.equal(Object.keys(indicators).length, 20);
+  assert.deepEqual(indicators, expected);
+
+  for (const key of ['TURSO_DATABASE_URL', 'TURSO_AUTH_TOKEN', 'SQLITE_PERSISTENT_DIRECTORY', 'REFRESH_ADMIN_TOKEN', 'CORS_ORIGINS', 'API_PROXY_SECRET']) {
+    assert.equal(backend[key], '', `${key} must be a blank public placeholder`);
+  }
+  assert.equal(backend.DB_MODE, 'local');
+  assert.equal(backend.DATABASE_FILE, 'data/worldbank.db');
+  assert.equal(backend.ALLOW_DEV_HOOKS, '0');
+  for (const key of ['BACKEND_API_ORIGIN', 'API_PROXY_SECRET', 'VITE_API_BASE_URL']) {
+    assert.equal(frontend[key], '', `${key} must be a blank public placeholder`);
+  }
+  assert.deepEqual(Object.entries(development), [['VITE_API_BASE_URL', '']]);
+
+  for (const key of ['NODE_ENV', 'NODE_TEST_CONTEXT', 'WB_ALLOW_TEST_INDICATOR_OVERRIDES', 'WB_REFRESH_RETRY_DELAYS_MS', 'WB_REFRESH_RETRY_DISABLED', 'WB_REFRESH_TRANSPORT_RETRY_DELAYS_MS', 'WB_READ_RETRY_DELAY_MS', 'SNAPSHOT_START_YEAR', 'SNAPSHOT_END_YEAR', 'SNAPSHOT_OUT']) {
+    assert.equal(backend[key], undefined, `${key} belongs to its test, script or runtime scope`);
+  }
+  assert.equal(frontend.VITE_PUBLIC_READ_API_ENABLED, undefined, 'publication authority belongs to the backend');
 });
 
 test('ingestion range reaches historical World Bank data while UI defaults stay put', () => {

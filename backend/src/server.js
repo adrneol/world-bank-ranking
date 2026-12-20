@@ -239,8 +239,7 @@ export function activeTargetOf(shared) {
 /**
  * Phase 8F — PUBLIC database descriptor for GET /api/data-status.
  * Safe logical target ONLY: provider + context + display label. Never the
- * Turso hostname/URL, never tokens or credentials (those stay in server logs
- * via describeDbTarget(), never in API responses).
+ * Turso hostname/URL, tokens or credentials are excluded from this descriptor.
  */
 export function publicDatabaseTarget(info = activeDbInfo) {
   const production = info?.isProduction ?? process.env.NODE_ENV === 'production';

@@ -63,6 +63,20 @@ test('turso targets require explicit --force', () => {
   assert.equal(shouldProceed(undefined, { force: false }), true);
 });
 
+test('refused remote ingestion logs a logical target without its endpoint or credential', () => {
+  const host = 'private-fixture.invalid';
+  const token = 'fixture-secret-for-log-guard';
+  const result = spawnSync(process.execPath, ['src/scripts/ingest.js'], {
+    cwd: new URL('../', import.meta.url), encoding: 'utf8',
+    env: { ...process.env, NODE_ENV: 'test', DB_MODE: 'turso', TURSO_DATABASE_URL: `libsql://${host}`, TURSO_AUTH_TOKEN: token },
+  });
+  assert.equal(result.status, 2, 'the remote-write guard refuses before opening the database');
+  const output = result.stdout + result.stderr;
+  assert.match(output, /Database backend: turso/);
+  assert.ok(!output.includes(host));
+  assert.ok(!output.includes(token));
+});
+
 test('administrative snapshot and verification commands work on a disposable file', async () => {
   const { createClient } = await import('@libsql/client');
   const { initDatabase } = await import('../src/db/index.js');

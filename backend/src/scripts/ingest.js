@@ -81,7 +81,7 @@ async function main() {
   const target = describeDbTarget();
   console.log(
     `  Database backend: ${target.mode}` +
-      (target.mode === 'turso' ? ` (${target.host ?? 'unknown host'})` : ` (${target.file})`),
+      (target.mode === 'local' ? ` (${target.file})` : ''),
   );
   if (!shouldProceed({ ...target, replicaTurso: Boolean(config.tursoDatabaseUrl) }, args)) {
     console.error('');

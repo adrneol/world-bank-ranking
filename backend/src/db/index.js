@@ -113,16 +113,10 @@ export function resolveDbMode() {
   return config.tursoDatabaseUrl !== '' ? 'turso' : 'local';
 }
 
-/** Log-safe target description (host only for Turso — never credentials). */
+/** Log-safe target description. Remote endpoints and credentials stay private. */
 export function describeDbTarget() {
   if (resolveDbMode() === 'turso') {
-    let host = '(unparseable)';
-    try {
-      host = new URL(config.tursoDatabaseUrl).host;
-    } catch {
-      // Keep the placeholder.
-    }
-    return { mode: 'turso', host };
+    return { mode: 'turso' };
   }
   return { mode: 'local', file: config.databaseFile };
 }
