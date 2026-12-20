@@ -28,6 +28,20 @@ test.after(async () => {
   stub = null;
 });
 
+test('legacy vintage guard record is reported as deferred with its actual failed indicator', async () => {
+  const { normalizeRefreshProgress, refreshRunOutcome } = await import('../src/db/repository.js');
+  const run = { status:'failed',trigger:'sync',completed_at:'2026-12-19T16:41:08Z',
+    error_message:'World Bank vintage is missing or older than the committed data for NY.GDP.PCAP.KD.',
+    progress_summary: JSON.stringify({metricKeys:['nominal_current','nominal_constant','ppp_current'],labels:{},
+      steps:[{metricKey:'nominal_current',status:'unchanged'},{metricKey:'nominal_constant',status:'not_attempted'},{metricKey:'ppp_current',status:'not_attempted'}],
+      counts:{total:3,updated:0,unchanged:1,failed:0,notAttempted:2},timing:{publicationMs:0}}) };
+  const summary=normalizeRefreshProgress(run);
+  assert.equal(refreshRunOutcome(run,summary),'source_deferred');
+  assert.deepEqual(summary.counts,{total:3,updated:0,unchanged:1,failed:1,notAttempted:1});
+  assert.equal(summary.steps[1].status,'failed');
+  assert.equal(JSON.parse(run.progress_summary).counts.failed,0,'historical raw ledger is retained');
+});
+
 async function seedDb() {
   const { createMemoryDb } = await import('../src/db/index.js');
   const { refreshData } = await import('../src/wb/ingest.js');

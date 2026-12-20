@@ -109,6 +109,7 @@ const ADDED_COLUMNS = Object.freeze({
 /** Resolved backend: 'turso' or 'local'. Explicit DB_MODE wins. */
 export function resolveDbMode() {
   if (config.dbMode === 'turso' || config.dbMode === 'local') return config.dbMode;
+  if (config.dbMode !== '') throw new Error('DB_MODE must be local, turso, or empty for automatic selection.');
   return config.tursoDatabaseUrl !== '' ? 'turso' : 'local';
 }
 

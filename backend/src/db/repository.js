@@ -21,6 +21,7 @@
  */
 
 import { getDb } from './index.js';
+import { createHash } from 'node:crypto';
 import { METRICS } from '../config.js';
 import { isWdiVintage } from '../wb/vintage.js';
 import { batchGet, batchRun, queryAll, queryGet, queryRun, transaction } from './driver.js';
@@ -650,12 +651,18 @@ function countryRowsEqual(aRows, bRows) {
  *
  * @returns {{identical:boolean, comparedIndicators:number, differingIndicators:string[], countriesMatch:boolean, rowsCompared:number}}
  */
-export async function compareDatasetContent(dbA, dbB) {
-  const [indicatorsA, indicatorsB] = await Promise.all([listIndicators(dbA), listIndicators(dbB)]);
+export async function compareDatasetContent(dbA, dbB, { compareVintages = false } = {}) {
+  const catalogs = compareVintages ? await Promise.all([getRefreshCatalog(dbA), getRefreshCatalog(dbB)]) : null;
+  const [indicatorsA, indicatorsB] = catalogs ? catalogs.map(catalog => catalog.indicators) : await Promise.all([listIndicators(dbA), listIndicators(dbB)]);
   const byCodeA = new Map(indicatorsA.map((row) => [row.code, row]));
   const byCodeB = new Map(indicatorsB.map((row) => [row.code, row]));
-  const codes = new Set([...byCodeA.keys(), ...byCodeB.keys()]);
+  const codeSet = new Set([...byCodeA.keys(), ...byCodeB.keys()]);
+  const codes = compareVintages ? [...codeSet].sort() : codeSet;
   const differingIndicators = [];
+  const differingVintages = [];
+  const differingMetadata = [];
+  const hashA = compareVintages ? createHash('sha256') : null;
+  const hashB = compareVintages ? createHash('sha256') : null;
   let comparedIndicators = 0;
   let rowsCompared = 0;
   for (const code of codes) {
@@ -663,24 +670,59 @@ export async function compareDatasetContent(dbA, dbB) {
     const b = byCodeB.get(code);
     if (!a || !b) {
       differingIndicators.push(code);
+      if (compareVintages) {
+        const existing = a ?? b;
+        const rows = await getObservationsForCompare(a ? dbA : dbB, existing.id, 1000, 9999);
+        const hash = a ? hashA : hashB;
+        hash.update(JSON.stringify([[existing.code, existing.metric_key, existing.name, existing.unit, existing.source, existing.source_note],
+          rows.map(row => [row.countryId, row.year, row.value, row.valueRaw ?? null, row.wbLastUpdated ?? null])]));
+        rowsCompared += rows.length;
+        differingVintages.push(code);
+        differingMetadata.push(code);
+      }
       continue;
     }
     comparedIndicators += 1;
     const [rowsA, rowsB] = await Promise.all([
-      getObservationsForCompare(dbA, a.id, 1900, 2100),
-      getObservationsForCompare(dbB, b.id, 1900, 2100),
+      getObservationsForCompare(dbA, a.id, compareVintages ? 1000 : 1900, compareVintages ? 9999 : 2100),
+      getObservationsForCompare(dbB, b.id, compareVintages ? 1000 : 1900, compareVintages ? 9999 : 2100),
     ]);
     rowsCompared += rowsA.length + rowsB.length;
-    if (!observationTuplesEqual(rowsA, rowsB)) differingIndicators.push(code);
+    if (compareVintages) {
+      const metadata = row => [row.code, row.metric_key, row.name, row.unit, row.source, row.source_note];
+      const colsA = metadata(a), colsB = metadata(b);
+      if (JSON.stringify(colsA) !== JSON.stringify(colsB)) differingMetadata.push(code);
+      let economicMatch = rowsA.length === rowsB.length;
+      let vintageMatch = economicMatch;
+      if (economicMatch) {
+        for (let index = 0; index < rowsA.length; index += 1) {
+          const left = rowsA[index], right = rowsB[index];
+          const sameKey = left.countryId === right.countryId && left.year === right.year;
+          if (!sameKey || left.value !== right.value || (left.valueRaw ?? null) !== (right.valueRaw ?? null)) economicMatch = false;
+          if (!sameKey || (left.wbLastUpdated ?? null) !== (right.wbLastUpdated ?? null)) vintageMatch = false;
+          if (!economicMatch && !vintageMatch) break;
+        }
+      }
+      if (!economicMatch) differingIndicators.push(code);
+      if (!vintageMatch) differingVintages.push(code);
+      const tuples = rows => rows.map(row => [row.countryId, row.year, row.value, row.valueRaw ?? null, row.wbLastUpdated ?? null]);
+      hashA.update(JSON.stringify([colsA, tuples(rowsA)]));
+      hashB.update(JSON.stringify([colsB, tuples(rowsB)]));
+    } else if (!observationTuplesEqual(rowsA, rowsB)) differingIndicators.push(code);
   }
-  const [countriesA, countriesB] = await Promise.all([listCountries(dbA), listCountries(dbB)]);
+  const [countriesA, countriesB] = catalogs ? catalogs.map(catalog => catalog.countries) : await Promise.all([listCountries(dbA), listCountries(dbB)]);
   const countriesMatch = countryRowsEqual(countriesA, countriesB);
+  if (compareVintages) {
+    hashA.update(JSON.stringify(countriesA.map(countryIdentity).sort()));
+    hashB.update(JSON.stringify(countriesB.map(countryIdentity).sort()));
+  }
   return {
-    identical: differingIndicators.length === 0 && countriesMatch,
+    identical: differingIndicators.length === 0 && countriesMatch && differingVintages.length === 0 && differingMetadata.length === 0,
     comparedIndicators,
     differingIndicators,
     countriesMatch,
     rowsCompared,
+    ...(compareVintages ? { differingVintages, differingMetadata, fingerprints: { a: hashA.digest('hex'), b: hashB.digest('hex') } } : {}),
   };
 }
 
@@ -1458,6 +1500,39 @@ export function parseProgressSummary(value) {
   }
 }
 
+/** Classify terminal run metadata without changing its committed history. */
+export function refreshRunOutcome(run, summary = parseProgressSummary(run?.progress_summary)) {
+  if (!run) return null;
+  if (summary?.outcome) return summary.outcome;
+  if (run.status === 'success') return (summary?.counts?.updated ?? run.rows_upserted ?? 0) > 0 ? 'success_changed' : 'success_unchanged';
+  const error = run.error_message ?? '';
+  if (/vintage is missing or older|acquisition window expired/i.test(error) || summary?.timing?.retryNotBeforeMs > 0) return 'source_deferred';
+  if (run.status === 'partial') return 'source_partial';
+  if (/commit outcome could not be verified/i.test(error)) return 'publication_unverified';
+  if (/interrupted before completion/i.test(error)) return 'interrupted';
+  if (summary?.failurePhase === 'publication' || summary?.timing?.publicationMs > 0) return 'publication_failed';
+  if (run.status === 'failed' && /World Bank|indicator.*failed/i.test(error)) return 'source_failed';
+  if (run.status === 'failed' && run.trigger === 'sync') return 'synchronization_failed';
+  return run.status === 'failed' ? 'refresh_failed' : 'in_progress';
+}
+
+/** Older ledgers omitted the offending indicator when vintage validation threw
+ * outside the acquisition catch. Reconstruct that explicit failure from the
+ * recorded canonical source code, without modifying historical rows. */
+export function normalizeRefreshProgress(run) {
+  const summary = parseProgressSummary(run?.progress_summary);
+  if (!summary) return null;
+  const outcome = refreshRunOutcome(run, summary);
+  const code = /vintage is missing or older than the committed data for ([A-Z0-9.]+)\./i.exec(run.error_message ?? '')?.[1];
+  const metricKey = code && Object.keys(METRICS).find(key => METRICS[key].indicatorCode === code);
+  if (!metricKey || !summary.steps.some(step => step.metricKey === metricKey && step.status === 'not_attempted')) return { ...summary, outcome };
+  const steps = summary.steps.map(step => step.metricKey === metricKey
+    ? { ...step, status: 'failed', error: run.error_message, at: run.completed_at ?? null } : step);
+  const count = status => steps.filter(step => step.status === status).length;
+  return { ...summary, outcome, failurePhase: summary.failurePhase ?? 'source', steps,
+    counts: { total: steps.length, updated: count('published'), unchanged: count('unchanged'), failed: count('failed'), notAttempted: count('not_attempted') } };
+}
+
 /**
  * Persist the per-year ingest counters for a run (replacing any earlier attempt
  * for the same run/metric/year so a retried run cannot double count).
@@ -1676,7 +1751,7 @@ export async function listFetchRuns(db, limit = 20) {
 }
 
 /**
- * Phase 8E: latest terminal refresh carrying a persisted progress_summary.
+ * Latest terminal refresh, including legacy or interrupted runs without a summary.
  * Metadata-only fetch_runs probe (tiny table, no observation scan). Returns
  * the raw row or null. Callers parse progress_summary with
  * parseProgressSummary() and derive duration from started/completed_at.
@@ -1686,7 +1761,7 @@ export async function getLatestPersistedProgress(db) {
     return (
       (await queryGet(
         db,
-        'SELECT * FROM fetch_runs WHERE progress_summary IS NOT NULL ORDER BY id DESC LIMIT 1',
+        "SELECT * FROM fetch_runs WHERE status IN ('success','failed','partial') ORDER BY id DESC LIMIT 1",
       )) ?? null
     );
   } catch (error) {

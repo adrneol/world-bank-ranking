@@ -10,8 +10,9 @@ import { seedEdgeCaseDb } from './helpers/testDb.js';
 
 test('delta preserves zero, raw precision, vintage, deletions and inserts exactly', () => {
   const row = {countryId:'IND',year:2024,value:0,valueRaw:'0',wbLastUpdated:'2026-01-01'};
-  assert.deepEqual(observationDelta([row],[{...row}]),{upserts:[],removals:[],unchanged:1});
-  for (const change of [{value:1,valueRaw:'1'},{valueRaw:'0.0'},{wbLastUpdated:'2026-02-01'},{year:2025}]) {
+  assert.deepEqual(observationDelta([row],[{...row}]),{upserts:[],removals:[],unchanged:1,provenanceChanges:0});
+  assert.deepEqual(observationDelta([row],[{...row,wbLastUpdated:'2026-02-01'}]),{upserts:[],removals:[],unchanged:1,provenanceChanges:1});
+  for (const change of [{value:1,valueRaw:'1'},{valueRaw:'0.0'},{year:2025}]) {
     const next={...row,...change};const delta=observationDelta([row],[next]);
     assert.deepEqual(delta.upserts,[next]);assert.equal(delta.unchanged,0);
     assert.equal(delta.removals.length,change.year?1:0);

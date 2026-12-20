@@ -57,6 +57,8 @@ import {
   listFetchRuns,
   listIndicators,
   getLatestPersistedProgress,
+  normalizeRefreshProgress,
+  refreshRunOutcome,
   parseProgressSummary,
   parseStoredIntegrityChecks,
 } from './db/repository.js';
@@ -2173,7 +2175,7 @@ export function createApp({ db = null, autoRefresh = null, shared = null } = {})
     // observation scan, no extra write, memoization untouched).
     let persistedRefresh = null;
     try {
-      persistedRefresh = await getLatestPersistedProgress(h);
+      persistedRefresh = ['success','failed','partial'].includes(cache.lastRun?.status) ? cache.lastRun : await getLatestPersistedProgress(h);
     } catch {
       persistedRefresh = null;
     }
@@ -2191,12 +2193,13 @@ export function createApp({ db = null, autoRefresh = null, shared = null } = {})
     try {
       const rows = await listFetchRuns(h, 5);
       latestRuns = rows.map((run) => {
-        const summary = parseProgressSummary(run?.progress_summary);
+        const summary = normalizeRefreshProgress(run);
         return {
           ...run,
           ...(run.status === 'partial' || run.status === 'failed' ? { rows_upserted: 0,
             planned_rows_upserted: summary?.timing?.plannedRowsUpserted ?? run.rows_upserted ?? 0 } : {}),
           duration_ms: durationMsOf(run),
+          outcome: refreshRunOutcome(run, summary),
           summary_counts: summary?.counts ?? null,
         };
       });
@@ -2205,10 +2208,11 @@ export function createApp({ db = null, autoRefresh = null, shared = null } = {})
     }
     let lastRefresh = null;
     if (persistedRefresh) {
-      const summary = parseProgressSummary(persistedRefresh.progress_summary);
+      const summary = normalizeRefreshProgress(persistedRefresh);
       lastRefresh = {
         runId: persistedRefresh.id,
         status: persistedRefresh.status,
+        outcome: refreshRunOutcome(persistedRefresh, summary),
         trigger: persistedRefresh.trigger ?? null,
         startedAt: persistedRefresh.started_at ?? null,
         completedAt: persistedRefresh.completed_at ?? null,
@@ -2226,9 +2230,7 @@ export function createApp({ db = null, autoRefresh = null, shared = null } = {})
     // number as "changed": a successful check that proves every value
     // identical changes nothing. Additive; derived from the persisted
     // progress summary, never from a second source of truth.
-    const outcomeCounts = persistedRefresh
-      ? (parseProgressSummary(persistedRefresh.progress_summary)?.counts ?? null)
-      : null;
+    const outcomeCounts = lastRefresh?.summary?.counts ?? null;
     const refreshOutcome = outcomeCounts
       ? {
           checked: Math.max(0, (outcomeCounts.total ?? 0) - (outcomeCounts.notAttempted ?? 0)),
@@ -2241,9 +2243,8 @@ export function createApp({ db = null, autoRefresh = null, shared = null } = {})
       : null;
     res.json({
       ...cache,
-      lastRun: cache.lastRun && ['partial','failed'].includes(cache.lastRun.status)
-        ? { ...cache.lastRun, planned_rows_upserted: parseProgressSummary(cache.lastRun.progress_summary)?.timing?.plannedRowsUpserted ?? cache.lastRun.rows_upserted ?? 0, rows_upserted: 0 }
-        : cache.lastRun,
+      lastRun: cache.lastRun ? { ...cache.lastRun, outcome: refreshRunOutcome(cache.lastRun),
+        ...(['partial','failed'].includes(cache.lastRun.status) ? { planned_rows_upserted: parseProgressSummary(cache.lastRun.progress_summary)?.timing?.plannedRowsUpserted ?? cache.lastRun.rows_upserted ?? 0, rows_upserted: 0 } : {}) } : null,
       observations: capturedState?.observationCount??cache.observations,
       empty: capturedState ? capturedState.observationCount===0:cache.empty,
       capabilities: { publicReadApiEnabled: config.publicReadApiEnabled },
@@ -2350,6 +2351,12 @@ export function createApp({ db = null, autoRefresh = null, shared = null } = {})
     } catch (error) {
       if (error.code === 'REFRESH_IN_PROGRESS') {
         throw httpError(409, 'A World Bank data refresh is already in progress.', 'REFRESH_IN_PROGRESS');
+      }
+      if (error.code === 'SOURCE_VINTAGE_DEFERRED') {
+        throw httpError(503, 'The World Bank returned an older or missing data vintage. The refresh was deferred.', error.code);
+      }
+      if (error.code === 'SOURCE_ACQUISITION_DEADLINE') {
+        throw httpError(503, 'The World Bank source check exceeded its acquisition window.', error.code);
       }
       throw error;
     }

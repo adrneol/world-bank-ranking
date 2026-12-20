@@ -50,6 +50,15 @@ test('twin ingests compare identical with rows counted', async () => {
     assert.equal(result.countriesMatch, true);
     assert.ok(result.comparedIndicators > 0);
     assert.equal(result.rowsCompared, beforeA + beforeB);
+    const proof = await compareDatasetContent(dbA, dbB, { compareVintages: true });
+    assert.equal(proof.identical, true);
+    assert.equal(proof.fingerprints.a, proof.fingerprints.b);
+    await dbB.execute("UPDATE observations SET wb_last_updated='2026-12-16' WHERE rowid=(SELECT MIN(rowid) FROM observations)");
+    const changedVintage=await compareDatasetContent(dbA,dbB,{compareVintages:true});
+    assert.equal(changedVintage.identical,false);
+    assert.equal(changedVintage.differingIndicators.length,0,'economic content unchanged');
+    assert.equal(changedVintage.differingVintages.length,1);
+    assert.notEqual(changedVintage.fingerprints.a,changedVintage.fingerprints.b);
     // Pure reads: nothing written on either side.
     assert.equal(await countObservations(dbA), beforeA);
     assert.equal(await countObservations(dbB), beforeB);

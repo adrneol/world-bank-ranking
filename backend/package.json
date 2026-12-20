@@ -13,6 +13,8 @@
     "dev": "node --watch src/server.js",
     "ingest": "node src/scripts/ingest.js",
     "refresh:http": "node src/scripts/refreshViaHttp.js",
+    "db:verify": "node src/scripts/verifyDatabases.js",
+    "db:snapshot": "node src/scripts/snapshotDatabase.js",
     "audit:live": "node src/scripts/liveAudit.js",
     "snapshot:create": "node src/scripts/createSnapshot.js",
     "test": "node --import ./test/isolation.js --test \"test/**/*.test.js\""

@@ -135,7 +135,8 @@ test('the World Bank API base URL and the no-API-key rule', () => {
   assert.match(envExample, /NO API KEY/i);
 });
 
-test('.env.example documents the indicator variables and the defaults', () => {
+test('configuration guide documents indicator assertions and runtime defaults', () => {
+  const guide = fs.readFileSync(path.join(backendRoot, '..', 'CONFIGURATION_GUIDE.md'), 'utf8');
   const envExample = fs.readFileSync(path.join(backendRoot, '.env.example'), 'utf8');
   for (const variable of [
     'WORLD_BANK_API_BASE_URL',
@@ -170,7 +171,18 @@ test('.env.example documents the indicator variables and the defaults', () => {
     'CACHE_TTL_HOURS',
     'RANK_NEIGHBORS_DEFAULT',
   ]) {
-    assert.ok(envExample.includes(variable), `.env.example must document ${variable}`);
+    assert.ok(guide.includes(variable), `CONFIGURATION_GUIDE.md must document ${variable}`);
+    assert.ok(envExample.includes(variable), `.env.example must retain ${variable}`);
+  }
+});
+
+test('every active environment template key has one documented operational purpose', () => {
+  const root=path.join(backendRoot,'..');
+  const guide=fs.readFileSync(path.join(root,'CONFIGURATION_GUIDE.md'),'utf8');
+  for(const file of ['backend/.env.example','frontend/.env.example','frontend/.env.development']) {
+    const keys=[...fs.readFileSync(path.join(root,file),'utf8').matchAll(/^\s*([A-Z][A-Z0-9_]*)\s*=/gm)].map(match=>match[1]);
+    assert.equal(keys.length,new Set(keys).size,`${file} has no duplicate active keys`);
+    for(const key of keys) assert.ok(guide.includes(`\`${key}\``),`${key} is documented`);
   }
 });
 

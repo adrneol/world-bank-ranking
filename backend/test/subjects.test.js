@@ -190,6 +190,7 @@ test('describeSubjects exposes keys, labels and metric keys for the API', () => 
 });
 
 test('the new indicator environment variables are documented and optional', () => {
+  const guide = fs.readFileSync(path.join(backendRoot, '..', 'CONFIGURATION_GUIDE.md'), 'utf8');
   const envExample = fs.readFileSync(path.join(backendRoot, '.env.example'), 'utf8');
   for (const variable of [
     'WORLD_BANK_TOTAL_CURRENT_INDICATOR',
@@ -209,7 +210,8 @@ test('the new indicator environment variables are documented and optional', () =
     'WORLD_BANK_REMITTANCES_RECEIVED_INDICATOR',
     'WORLD_BANK_POPULATION_TOTAL_INDICATOR',
   ]) {
-    assert.ok(envExample.includes(variable), `.env.example must document ${variable}`);
+    assert.ok(guide.includes(variable), `CONFIGURATION_GUIDE.md must document ${variable}`);
+    assert.ok(envExample.includes(variable), `.env.example must retain ${variable}`);
   }
   // Defaults exist in code, so a user never has to set them.
   assert.equal(METRICS.total_current.indicatorCode, 'NY.GDP.MKTP.CD');

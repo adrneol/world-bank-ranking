@@ -225,6 +225,35 @@ test('one newly available observation inserts exactly one economic row', async (
 // 4. World Bank drops a row: delete happens, skip refused.
 // ---------------------------------------------------------------------------
 
+test('a new vintage with one economic revision advances retained provenance without rewriting values', async () => {
+  const {db,repository}=await seedFullDb();
+  const {refreshData}=await import('../src/wb/ingest.js');
+  const {observeDatabase}=await import('../src/db/metrics.js');
+  try {
+    const indicator=await repository.getIndicatorByMetricKey(db,'nominal_current');
+    const query={sql:'SELECT country_id,year,value,value_raw,wb_last_updated,fetched_at FROM observations WHERE indicator_id=? ORDER BY country_id,year',args:[indicator.id]};
+    const before=(await db.execute(query)).rows;
+    const previous=new Map(before.map(row=>[`${row.country_id}:${row.year}`,row]));
+    stub.reset();stub.setSeriesLastUpdated('2026-12-16');
+    rowsTransform=(key,rows)=>key!=='nominal_current'?rows:rows.map(row=>row.countryiso3code==='IND'&&Number(row.date)===2025&&row.value!=null?{...row,value:Number(row.value)+17}:row);
+    const observed=observeDatabase(db);
+    const result=await refreshData({db:observed.db,startYear:2024,endYear:2025,indicators:['nominal_current'],trigger:'test-mixed-release'});
+    assert.equal(result.status,'success');
+    assert.equal(result.rowsUpserted,1);
+    assert.equal(result.rowsSkippedUnchanged,before.length-1);
+    assert.equal(result.timing.provenanceRowsUpdated,before.length-1);
+    assert.equal(observed.snapshot().observationStatements,2);
+    const after=(await db.execute(query)).rows;
+    assert.equal(after.length,before.length);
+    for(const row of after){
+      const old=previous.get(`${row.country_id}:${row.year}`);
+      assert.equal(row.wb_last_updated,'2026-12-16');
+      if(row.country_id==='IND'&&row.year===2025) {assert.equal(row.value,old.value+17);assert.notEqual(row.fetched_at,old.fetched_at);}
+      else {assert.equal(row.value,old.value);assert.equal(row.value_raw,old.value_raw);assert.equal(row.fetched_at,old.fetched_at);}
+    }
+  } finally {rowsTransform=null;stub.reset();db.close();}
+});
+
 test('dropped row is deleted, never skipped', async () => {
   const { db, repository } = await seedFullDb();
   const { refreshData } = await import('../src/wb/ingest.js');

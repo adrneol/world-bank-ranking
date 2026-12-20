@@ -322,6 +322,30 @@ test('the first store respects the other store’s committed vintage before publ
     assert.equal((await ingest.getCacheStatus(f.sqlite)).lastSuccessAt,success[0]);
     assert.equal((await ingest.getCacheStatus(f.turso)).lastSuccessAt,success[1]);
     assert.equal(stub.requestCount(),5,'one targeted vintage recheck, no duplicate peer acquisition');
+    const failed=await repository.getLatestFetchRun(f.sqlite,{status:null});
+    const progress=repository.normalizeRefreshProgress(failed);
+    assert.equal(progress.outcome,'source_deferred');
+    assert.equal(progress.counts.failed,1);
+    assert.equal(progress.timing.publicationMs,0);
+    // Simulate a fresh process: the persisted cooldown survives the loss of its
+    // pending replay and cannot immediately launch the same source acquisition.
+    await ingest.closeRefreshSynchronization(f.sync);
+    f.sync.nextCheckAt=0;
+    stub.reset();
+    const deferred=await ingest.maybeAutoRefresh(f.sqlite,{sync:f.sync,checkReplica:true});
+    assert.equal(deferred.reason,'replica-retry-deferred');
+    assert.equal(stub.requestCount(),0);
+    // The newer serving store must still protect a lagging peer if the
+    // serving store rejects the fetched response before publication.
+    stub.setSeriesLastUpdated('2026-11-11');
+    const sqliteRuns=await runCount(f.sqlite);
+    await assert.rejects(ingest.refreshData({...request,db:f.turso,sync:f.sync}),/older than the committed/);
+    assert.deepEqual(await values(f.sqlite),previous[0]);
+    assert.deepEqual(await values(f.turso),previous[1]);
+    assert.equal((await ingest.getCacheStatus(f.sqlite)).lastSuccessAt,success[0]);
+    assert.equal((await ingest.getCacheStatus(f.turso)).lastSuccessAt,success[1]);
+    assert.equal(await runCount(f.sqlite),sqliteRuns,'globally rejected source does not create a redundant peer run');
+    assert.equal(f.sync.targets.sqlite.state,'deferred');
     stub.reset();stub.setSeriesLastUpdated('2026-12-16');
     await ingest.refreshData({...request,db:f.sqlite,sync:f.sync});
     assert.deepEqual(await values(f.sqlite),await values(f.turso));

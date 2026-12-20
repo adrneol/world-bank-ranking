@@ -75,6 +75,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Delay before a read retry (tests override with WB_READ_RETRY_DELAY_MS). */
 export function readRetryDelayMs() {
+  if (process.env.NODE_ENV === 'production' || (process.env.NODE_ENV !== 'test' && process.env.NODE_TEST_CONTEXT === undefined)) return 1000;
   const raw = process.env.WB_READ_RETRY_DELAY_MS;
   if (raw === undefined || raw === null || String(raw).trim() === '') return 1000;
   const n = Number(String(raw).trim());

@@ -55,6 +55,14 @@ export function shouldProceed(target, args) {
   return true;
 }
 
+function reportSynchronization(sync) {
+  if (!sync) return true;
+  for (const target of sync.targets ?? []) {
+    console.log(`  ${target.id}: ${target.state ?? 'unknown'}${target.lastSuccessAt ? ` · committed ${target.lastSuccessAt}` : ''}${target.reason ? ` · ${target.reason}` : ''}`);
+  }
+  return (sync.targets ?? []).every(target => ['current','unconfigured'].includes(target.state));
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
 
@@ -70,7 +78,6 @@ async function main() {
   }
   console.log('');
 
-  const db = getDb();
   const target = describeDbTarget();
   console.log(
     `  Database backend: ${target.mode}` +
@@ -84,6 +91,7 @@ async function main() {
     process.exitCode = 2;
     return;
   }
+  const db = getDb();
   await initDatabase(db, { localFile: target.mode === 'local' });
   await pingDatabase(db);
   const before = await countObservations(db);
@@ -119,6 +127,8 @@ async function main() {
   console.log(`Observations before   : ${before}`);
   console.log(`Observations after    : ${after}`);
   console.log(`Stored year range     : ${range.minYear} to ${range.maxYear}`);
+  const synchronized = reportSynchronization(summary.synchronization);
+  if (summary.status !== 'success' || !synchronized) process.exitCode = 1;
 
   closeDb();
 }
@@ -131,6 +141,7 @@ if (invokedDirectly) {
     console.error('');
     console.error('Ingestion failed:');
     console.error(`  ${error.message}`);
+    reportSynchronization(error.synchronization);
     if (error.details) console.error(`  details: ${JSON.stringify(error.details)}`);
     if (error?.code === 'REFRESH_IN_PROGRESS') {
       console.error('  Another refresh holds the lock (likely the running server).');

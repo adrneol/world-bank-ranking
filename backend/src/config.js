@@ -1541,7 +1541,7 @@ export const config = Object.freeze({
   // used transiently for the provider call only: it is never logged,
   // never persisted, and only an ISO3 (or null) leaves this service.
   // GEO_PROVIDER_URL names the provider lookup endpoint with a `{ip}`
-  // placeholder for the client IP (empty disables provider lookups).
+  // placeholder for the client IP (an omitted or blank value uses the default).
   geo: Object.freeze({
     providerUrl: str('GEO_PROVIDER_URL', 'https://ipwho.is/{ip}?fields=country_code'),
     timeoutMs: int('GEO_TIMEOUT_MS', 3000),
