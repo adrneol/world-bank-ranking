@@ -2,7 +2,7 @@
 
 ## Stores and serving modes
 
-Storage is libSQL in two interchangeable deployments: **local SQLite file** and **Turso cloud**. `backend/src/db/index.js` resolves the serving store: explicit `DB_MODE=local|turso` wins; empty means automatic (Turso when URL configured, else local). Invalid values fail startup. Serving selection, freshness, and maintenance are independent decisions: whichever store serves reads, **every configured, reachable store is maintained** by refresh (subject to the production persistent-SQLite guard in [Architecture](ARCHITECTURE.md)).
+Storage is libSQL in two interchangeable deployments, **local SQLite file** and **Turso cloud**. `backend/src/db/index.js` resolves the serving store. An explicit `DB_MODE=local|turso` wins, while an empty value means automatic selection (Turso when URL configured, else local). Invalid values fail startup. Serving selection, freshness, and maintenance are independent decisions. Whichever store serves reads, **every configured, eligible and reachable store is maintained** by refresh. See [storage eligibility](ARCHITECTURE.md#4-coordinated-dual-database-refresh).
 
 Schema (`backend/src/db/schema.sql`): `countries` (with centrally computed `is_aggregate`), `indicators`, `observations` (PK country×indicator×year; `value` REAL for queryable arithmetic + `value_raw` TEXT audit string; `wb_last_updated` vintage per row; `fetched_at` economic-write time), `fetch_runs`, `ingest_year_stats`, `refresh_locks` (single-row mutex), `dataset_state` (derived single row: observation count, max fetched/vintage, per-metric years JSON, `content_version`, integrity proof).
 
@@ -22,6 +22,8 @@ Consequences: generations may differ between stores while content is identical (
 ## TTL and scheduling
 
 `CACHE_TTL_HOURS` (default 24) defines eligibility: when `lastSuccessAt` is older than the TTL, the next maintenance tick (60s server cadence, `services/maintenance.js`, only while the process runs and `WB_AUTO_REFRESH_ON_STALE` is on) starts a refresh through the same locks/cooldowns as manual refresh. Startup performs the same check (`WB_AUTO_INGEST_ON_EMPTY` for empty stores). Ordinary GETs never trigger this. If the process is suspended/stopped/outaged, checks simply wait — expiry guarantees eligibility, never execution at an exact instant. The maintenance loop also checks the non-serving store when the serving store is fresh, so the peer does not silently go stale.
+
+When an eligible temporary peer disappears after a cold restart, the existing startup peer check initializes it and schedules one shared validated acquisition if `WB_AUTO_INGEST_ON_EMPTY` is enabled. Both stores reconcile any newly discovered changes while preserving unchanged economic rows in Turso. A successful peer rebuild returns the stores to the normal TTL cadence.
 
 ## Refresh execution (dual-store)
 

@@ -56,7 +56,7 @@ Source acquisition window is bounded (≥10 minutes or three full retry budgets,
 
 ## 4. Coordinated dual-database refresh
 
-When both stores are configured and reachable, **one** validated acquisition is shared; publication is independent per store (separate atomic delta transactions, separate committed check timestamps). A failed target replays its valid staged candidate later without re-fetching; a fresh store with divergent counts/vintages receives one reconciliatory source check. Production Turso-serving without a verified persistent SQLite directory excludes the local peer (`SQLITE_PERSISTENCE_UNVERIFIED`) rather than pretending durability.
+When both stores are configured, eligible and reachable, **one** validated acquisition is shared. Each store publishes independently (separate atomic delta transactions, separate committed check timestamps). A failed target replays its valid staged candidate later without re-fetching. A fresh store with divergent counts/vintages receives one reconciliatory source check. Production Turso deployments require a verified persistent SQLite directory by default. With `ALLOW_EPHEMERAL_SQLITE_FALLBACK=true` and no declared directory, temporary SQLite is eligible for maintenance while the process runs. Storage eligibility follows configured primary mode and is independent of the currently serving provider.
 
 ```mermaid
 flowchart LR
@@ -76,7 +76,9 @@ Serving selection (`DB_MODE`: explicit wins, else Turso-if-configured else local
 
 ```mermaid
 flowchart TD
-  P[Turso primary serving] -->|failure detected| F[Serve local SQLite fallback]
+  P[Turso primary serving] -->|failure detected| E{Serving fallback enabled and SQLite validated?}
+  E -->|yes| F[Serve local SQLite fallback]
+  E -->|no| U[Data service unavailable / degraded]
   F -->|reprobe cadence| H{Continuously healthy<br/>for confirm window?}
   H -->|no / flapping| F
   H -->|yes| R[Promote recovered primary]

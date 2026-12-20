@@ -21,7 +21,7 @@ Navigation map for maintainers. Paths are relative to the repository root. Gener
 - `server.js` — Express app factory + boot: CORS/JSON limits, trusted-ingress gate, rate-limited public reads, all `/api/*` routes (human + `/api/public/*` aliases), health/capabilities, geo, integrity, `POST /api/data/refresh`, gated dev hooks, startup TTL check + maintenance loop, failover/recovery orchestration.
 - `config.js` — **single configuration source**: `.env` load (skipped in tests), typed env parsers, canonical indicator codes + immutable-in-production guard, the 20-metric subject registry (units, types, valid changes, aggregation, direction, bases), defaults. Change indicator meaning here or nowhere.
 - `db/schema.sql` — tables/indexes (`countries`, `indicators`, `observations`, `fetch_runs`, `ingest_year_stats`, `refresh_locks`, `dataset_state`) with design notes (missing≠0, REAL+`value_raw`, derived dataset-state semantics).
-- `db/index.js` — libSQL handle creation, `resolveDbMode`, init/ping, recovery probes, persistent-SQLite verification, in-memory DB for tests.
+- `db/index.js` — libSQL handle creation, `resolveDbMode`, init/ping, recovery probes, SQLite storage eligibility and separate persistent-location verification, disposable DBs for tests.
 - `db/driver.js` — execution helpers incl. read-retry behaviour.
 - `db/repository.js` — all SQL: countries/indicators/observations CRUD, dataset-state derivation, coverage/year queries, fingerprints + `compareDatasetContent`, refresh-run/lock persistence.
 - `db/metrics.js` — statement/round-trip observation wrapper used by benchmarks/tests.

@@ -14,9 +14,12 @@ This is the authoritative environment-variable reference for the World Bank Econ
 | `TURSO_DATABASE_URL` | Turso/libSQL endpoint; also enables Turso as a refresh target. Treat the endpoint as private infrastructure | *(blank)* | *(blank = unconfigured)* | Only for Turso | **Yes — private endpoint** | Restart |
 | `TURSO_AUTH_TOKEN` | Turso authentication token | *(blank)* | *(blank)* | Only for Turso | **Yes — secret** | Restart |
 | `ALLOW_LOCAL_DB_FALLBACK` | Permit serving from local SQLite when the Turso primary is unavailable | `true` | `true` | No | No | Restart |
-| `SQLITE_PERSISTENT_DIRECTORY` | Absolute hosted persistent-disk mount; production SQLite is only opened/promoted when `DATABASE_FILE` is inside it. Declaring it does not prove a volume is mounted | *(blank)* | *(blank)* | Only for hosted SQLite | No | Restart |
+| `ALLOW_EPHEMERAL_SQLITE_FALLBACK` | Permit maintenance of temporary SQLite in production when Turso is the configured primary and no persistent directory is declared. Serving still requires `ALLOW_LOCAL_DB_FALLBACK` | `false` | `false` | No | No | Restart |
+| `SQLITE_PERSISTENT_DIRECTORY` | Absolute hosted persistent-disk mount. `DATABASE_FILE` must be inside a writable declared directory. Confirm the volume is actually mounted | *(blank)* | *(blank)* | For persistent hosted SQLite | No | Restart |
 
-Invalid `DB_MODE` values fail startup. Serving mode is independent of freshness: both configured, reachable stores are maintained on refresh regardless of which one serves reads (see [Database and Refresh](docs/DATABASE_AND_REFRESH.md)).
+Invalid `DB_MODE` values fail startup. Serving mode is independent of freshness. All configured, eligible and reachable stores are maintained on refresh regardless of which one serves reads. See [Database and Refresh](docs/DATABASE_AND_REFRESH.md).
+
+`ALLOW_EPHEMERAL_SQLITE_FALLBACK` accepts `true`/`false`, `1`/`0`, `yes`/`no`, and `on`/`off` (case-insensitive, blank/unset defaults to false). Production SQLite requires a verified persistent location by default. With the temporary-peer option enabled and `SQLITE_PERSISTENT_DIRECTORY` blank, a Turso-configured backend can maintain SQLite on its temporary filesystem. A declared invalid directory still fails the storage guard. Local development and production `DB_MODE=local` retain their existing storage requirements. See [Deployment Guide](docs/DEPLOYMENT_GUIDE.md) for exact configurations and restart limitations.
 
 ## Backend — World Bank source and freshness
 

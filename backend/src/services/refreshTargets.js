@@ -1,6 +1,5 @@
-import path from 'node:path';
 import config from '../config.js';
-import { createConfiguredTursoHandle, createSynchronizationLocalHandle, initDatabase, pingDatabase } from '../db/index.js';
+import { createConfiguredTursoHandle, createSynchronizationLocalHandle, initDatabase, localSynchronizationConfigured, pingDatabase } from '../db/index.js';
 import { createRefreshSynchronization, closeRefreshSynchronization, recoverAbandonedRefreshLock } from '../wb/ingest.js';
 
 // Probe/init a non-serving target independently. Closing a timed-out peer
@@ -21,9 +20,7 @@ export function createRefreshTargets(shared) {
   const opening = new Map();
   const identities = new WeakMap();
   const configured = ['sqlite', ...(config.tursoDatabaseUrl ? ['turso'] : [])];
-  const production = shared.isProduction;
-  const declaredDisk = path.isAbsolute(config.sqlitePersistentDirectory);
-  const excludedLocal = production && shared.provider === 'turso' && !declaredDisk;
+  const excludedLocal = !localSynchronizationConfigured();
   const state = createRefreshSynchronization({
     identify: handle => identities.get(handle) ?? shared.provider,
     configured: excludedLocal ? configured.filter(id => id !== 'sqlite') : configured,

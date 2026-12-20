@@ -24,7 +24,7 @@ Symptom → likely causes → safe diagnostics → recovery. Prefer read-only ch
 
 ## SQLite unavailable / fallback surprises
 
-- Local: file missing = empty store (startup ingest per flags); unreadable path = fix `DATABASE_FILE`. Hosted: declared persistent directory must be absolute with the DB inside it, and the mount must actually persist — verify by restart, not by declaration.
+- A missing local file means an empty store (startup ingest per flags). For an unreadable path, check `DATABASE_FILE`. A declared hosted persistent directory must be absolute, writable and contain the DB. For Render Free, explicitly enable temporary SQLite with the blank directory configuration. After a filesystem reset, a reachable Turso can serve while the refresh engine rebuilds the peer. Simultaneous primary outage and loss of SQLite leave the service degraded. Verify paid-disk durability with a restart-and-check. See the [Deployment Guide](DEPLOYMENT_GUIDE.md#database-configurations).
 
 ## World Bank API timeout / 502 / slow refresh
 

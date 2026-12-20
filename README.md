@@ -54,7 +54,7 @@ Start at the [documentation index](docs/README.md): user guidebook with screensh
 ## Known limitations
 
 - Scheduled TTL refresh runs only while the backend process executes; suspension delays checks until startup/maintenance resumes. No keep-alive traffic is assumed.
-- Hosted SQLite durability depends on an actually mounted persistent volume — declaring `SQLITE_PERSISTENT_DIRECTORY` alone does not prove one exists.
+- Render Free can opt into temporary SQLite fallback. The peer may disappear on restart or redeploy. Durable hosted SQLite requires an actually mounted persistent volume. See the [Deployment Guide](docs/DEPLOYMENT_GUIDE.md).
 - Long World Bank outages can leave valid-but-stale data; the Status view distinguishes failed attempts from successful verification.
 - Ranks are application-derived from World Bank observations (the World Bank does not publish them) and legitimately change when WDI revises history.
 

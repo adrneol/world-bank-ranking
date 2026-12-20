@@ -2574,7 +2574,7 @@ async function boot() {
   };
   shared.refreshSync = createRefreshTargets(shared);
   if (shared.refreshSync.targets.sqlite?.reason === 'SQLITE_PERSISTENCE_UNVERIFIED') {
-    console.warn('SQLite synchronization and fallback require a declared persistent writable database directory.');
+    console.warn('SQLite synchronization and fallback require a declared persistent writable database directory or an explicitly enabled temporary SQLite peer.');
   }
   const app = createApp({ shared });
   const server = app.listen(config.port, () => {
@@ -2616,7 +2616,7 @@ async function boot() {
     const fallback = config.allowLocalDbFallback ? await openExistingLocalDb() : null;
     if (fallback) {
       console.warn(
-        `Primary database (${target.mode}) unreachable (${error.message}); serving from the existing local database instead. This fallback hides a persistent-database outage — investigate promptly.`,
+        `Primary database (${target.mode}) unreachable (${error.message}); serving from the existing local database instead. Investigate the primary database outage promptly.`,
       );
       db = fallback.handle;
       isFallback = true;

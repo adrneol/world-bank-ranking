@@ -22,6 +22,7 @@ Browser checks (repo root, Playwright + Chromium installed):
 - **Backend unit/integration:** domain transforms/YoY/ranking/coverage, regime/registry capability gates, compare planning/universes, Movement engines per family, API validation/rate limits/trusted ingress, refresh locking/retry/transport failures, dual-store publication/recovery, content equivalence/fingerprints, config/env documentation assertions (every template key must appear in root `CONFIGURATION_GUIDE.md`), security (refresh auth, CORS allowlist, health hygiene). Tests use disposable databases + stubbed World Bank HTTP (`test/isolation.js` clears remote credentials) — **never point them at live stores**.
 - **Frontend:** Vitest/jsdom component + hook + config tests (methodology tree derivation and coverage incl. Compare-operation entries, compare method mapping, chart adapters/interactions, year availability, geo/init, responsive/themes), plus the Playwright browser matrices above against disposable fixtures with live refresh disabled.
 - **Numerical validation:** expectations are recomputed from raw fixture observations (e.g. `refinementSnapshotAudit.mjs` reconciles ratios/peers independently); golden-fixture style assertions pin formulas, denominators and tie-breaks.
+- **Hosted SQLite configurations** — `backend/test/ephemeralSqlite.test.js` exercises production-mode storage eligibility, boot with a fresh primary and missing temporary peer, fallback validation, recovery and simulated filesystem loss using disposable files and a fixture source.
 
 ## Interpreting results honestly
 

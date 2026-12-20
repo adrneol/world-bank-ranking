@@ -203,6 +203,7 @@ test('public environment templates are safe standalone defaults with the complet
   }
   assert.equal(backend.DB_MODE, 'local');
   assert.equal(backend.DATABASE_FILE, 'data/worldbank.db');
+  assert.equal(backend.ALLOW_EPHEMERAL_SQLITE_FALLBACK, 'false');
   assert.equal(backend.ALLOW_DEV_HOOKS, '0');
   for (const key of ['BACKEND_API_ORIGIN', 'API_PROXY_SECRET', 'VITE_API_BASE_URL']) {
     assert.equal(frontend[key], '', `${key} must be a blank public placeholder`);

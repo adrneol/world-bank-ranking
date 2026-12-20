@@ -259,9 +259,25 @@ export function persistentLocalStorageAvailable(file = config.databaseFile, dire
   } catch { return false; }
 }
 
+function ephemeralLocalStorageAllowed() {
+  return resolveDbMode() === 'turso' && config.allowEphemeralSqliteFallback && !config.sqlitePersistentDirectory;
+}
+
+/** A declared absolute disk remains a target even when temporarily unavailable.
+ * Eligibility is checked again when opening it, so a mount can recover. */
+export function localSynchronizationConfigured() {
+  return process.env.NODE_ENV !== 'production' || resolveDbMode() === 'local' ||
+    path.isAbsolute(config.sqlitePersistentDirectory) || ephemeralLocalStorageAllowed();
+}
+
+function localStorageEligible(file) {
+  return process.env.NODE_ENV !== 'production' || persistentLocalStorageAvailable(file) ||
+    ephemeralLocalStorageAllowed();
+}
+
 function assertProductionLocalStorage(file) {
-  if (process.env.NODE_ENV === 'production' && !persistentLocalStorageAvailable(file)) {
-    const error = new Error('Persistent writable SQLite storage has not been verified.');
+  if (!localStorageEligible(file)) {
+    const error = new Error('Persistent writable SQLite storage has not been verified and temporary storage is not eligible.');
     error.code = 'SQLITE_PERSISTENCE_UNVERIFIED';
     throw error;
   }
@@ -301,7 +317,7 @@ export function closeDb() {
 export async function openExistingLocalDb() {
   const file = config.databaseFile;
   assertNotProtectedDatabase(file);
-  if (process.env.NODE_ENV === 'production' && resolveDbMode() === 'turso' && !persistentLocalStorageAvailable(file)) return null;
+  if (!localStorageEligible(file)) return null;
   let handle;
   let usable = false;
   try {

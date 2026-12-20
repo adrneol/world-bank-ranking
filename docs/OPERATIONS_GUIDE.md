@@ -25,7 +25,8 @@ Edit `.env`, then restart the backend (values load at startup); frontend `VITE_*
 ## Failure playbooks (summary — details in Troubleshooting)
 
 - **Refresh failed/partial, app still serving old data:** normal protective behaviour. Read latest-run reason in Status/`db:verify`; check World Bank reachability (`audit:live` is read-only) and lock state; retry via `refresh:http` only after the cause clears. Never delete the DB or clear locks manually.
-- **Turso unreachable:** fallback serving continues if configured; recovery probes/reconcile run automatically within configured cooldowns. Fix Turso-side cause, then verify with `--compare`.
+- **Turso unreachable** — fallback serving continues if allowed and a usable SQLite copy passes the existing validation. Recovery probes and reconciliation run automatically within configured cooldowns. A cold restart can erase a temporary peer, leaving the service degraded if Turso is also unreachable. Fix Turso-side cause, then verify with `--compare`.
+- **Temporary SQLite** — for the Render Free configuration, check actual availability and freshness per store. `db:verify` reports `persistentSqliteLocationVerified=false` for temporary storage even when healthy. A true value confirms the declared path checks. Verify the actual mounted disk separately by restart-and-check before relying on durability. See the [Deployment Guide](DEPLOYMENT_GUIDE.md#database-configurations).
 - **Stale SQLite only:** peer checks run on maintenance; if the serving store is fresh the peer is still checked. Force nothing — authorized `refresh:http` reconciles both.
 - **Vintage/generation mismatch:** expected transiently during dual publication. Judge by `--compare` content equality, not counters.
 - **Interrupted refresh (process killed):** lock recovery is recorded at boot/next acquire (`releaseStaleRefreshLock` path); the last committed dataset stays intact. Verify, then refresh if still stale.
