@@ -116,7 +116,8 @@ export function gdpBasesForMetric(metric) {
       label: 'Growth (YoY / period endpoint change)',
       description:
         'Consecutive years use the annual YoY formula; longer spans use the period endpoint percent change.',
-      formula: 'YoY: ((current / previous) - 1) * 100; longer spans: ((B / A) - 1) * 100',
+      formula: 'YoY: ((current / previous) - 1) * 100; longer spans: ((value(E) / value(S)) - 1) * 100',
+      unit: '%',
       rankable: true,
       rankDirection: 'DESC',
       rankWording: 'Orders economies by percentage change, not level.',
@@ -162,22 +163,31 @@ export function compareBasesForMetric(metric, existingBases = []) {
   if (!metric || typeof metric !== 'object') return [];
   const declared = Array.isArray(metric.validChangeTypes) ? metric.validChangeTypes : [];
   const period = Array.isArray(metric.periodAggregation) ? metric.periodAggregation : [];
-  const direction = metric.rankingDirection ?? 'DESC';
-  const rankWording = 'Compare orders entities by this result under the registry direction where a ranking applies.';
+  const index = metric.observationType === 'INDEX';
+  const direction = metric.observationType === 'QUOTED_RATE' ? 'DESC' : metric.rankingDirection ?? 'DESC';
+  const rankWording = 'Compare ranks eligible countries by this interval result. Groups and official aggregates have no country rank.';
   const hasCagrBasis = (existingBases ?? []).some((b) => String(b?.id ?? '').includes('cagr'));
   const bases = [];
   if (declared.includes('ABSOLUTE')) {
     bases.push({
       id: 'absolute_change', label: 'Absolute change',
       description: 'Endpoint difference in the metric’s own unit (Compare).',
-      formula: 'B - A', rankable: true, rankDirection: direction, rankWording, requiresSequence: false,
+      formula: 'value(E) - value(S)', unit: metric.unitLong ?? metric.unit,
+      rankable: !index && direction !== 'NEUTRAL', rankDirection: direction, rankWording, requiresSequence: false,
+      distinct: metric.observationType === 'RATE' || metric.observationType === 'RATIO'
+        ? 'The numerical difference is a percentage-point change. The dedicated percentage-point operation explicitly labels that unit.'
+        : index ? 'The numerical difference is an index-point change. The dedicated index-point operation explicitly labels that unit.'
+          : 'Keeps the source measure’s unit. Larger-scale observations can produce larger absolute differences.',
+      caveats: metric.observationType === 'QUOTED_RATE'
+        ? ['A within-country absolute FX change uses that country’s own currency units. The current cross-country absolute FX gap and rank compare unlike currencies and should not be interpreted as meaningful economic comparisons.']
+        : index ? ['Country CPI indexes have their own reference baskets. An absolute index-point difference does not establish a common price level.'] : [],
     });
   }
   if (declared.includes('PP')) {
     bases.push({
       id: 'pp_change', label: 'Percentage-point change',
       description: 'Endpoint difference of a percentage rate, in percentage points (Compare).',
-      formula: 'B - A (percentage points)', unit: 'percentage points',
+      formula: 'value(E) - value(S) (percentage points)', unit: 'percentage points',
       rankable: true, rankDirection: direction, rankWording, requiresSequence: false,
     });
   }
@@ -185,15 +195,15 @@ export function compareBasesForMetric(metric, existingBases = []) {
     bases.push({
       id: 'index_point_change', label: 'Index-point change',
       description: 'Endpoint difference of an index, in index points (Compare).',
-      formula: 'B - A (index points)', unit: 'index points',
-      rankable: true, rankDirection: direction, rankWording, requiresSequence: false,
+      formula: 'value(E) - value(S) (index points)', unit: 'index points',
+      rankable: false, rankDirection: direction, rankWording, requiresSequence: false,
     });
   }
   if (declared.includes('CAGR') && !hasCagrBasis) {
     bases.push({
       id: 'cagr', label: 'CAGR',
       description: 'Compound annual growth rate between endpoints (Compare).',
-      formula: '((B / A) ^ (1 / years) - 1) * 100', unit: '%',
+      formula: '((value(E) / value(S)) ^ (1 / (E - S)) - 1) * 100', unit: '%',
       rankable: true, rankDirection: direction, rankWording, requiresSequence: false,
     });
   }
@@ -201,7 +211,7 @@ export function compareBasesForMetric(metric, existingBases = []) {
     bases.push({
       id: 'cross_rate', label: 'Cross-rate',
       description: 'Two official exchange rates combined into one bilateral conversion (Compare).',
-      formula: 'A_per_USD / B_per_USD', unit: 'LCU_A per LCU_B',
+      formula: 'rate(entity A, t) / rate(entity B, t)', unit: 'LCU_A per LCU_B',
       rankable: false, rankDirection: direction,
       rankWording: 'Not ranked — a single conversion between the two selected currencies.',
       requiresSequence: false,
@@ -209,27 +219,52 @@ export function compareBasesForMetric(metric, existingBases = []) {
   }
   if (period.includes('SUM')) {
     bases.push({
+      id: 'compare_period_total', label: 'Period total (Compare API)',
+      description: 'Total annual flows over the generic half-open period; specialist Movement totals use their own boundaries.',
+      formula: 'sum(values[S..E-1])', unit: metric.unitLong ?? metric.unit,
+      rankable: false, requiresSequence: true,
+    });
+    bases.push({
       id: 'period_total_growth', label: 'Growth in adjacent period totals',
       description: 'Percent change between two adjacent period totals (Compare).',
       formula: '((sumB / sumA) - 1) * 100 over [A, B) and [B, C)', unit: '%',
-      rankable: true, rankDirection: direction, rankWording, requiresSequence: true,
+      rankable: false, requiresSequence: true,
+    });
+  }
+  if (period.includes('AVG')) {
+    bases.push({
+      id: 'compare_period_average', label: 'Period average (Compare API)',
+      description: 'Arithmetic mean of complete annual flows over the generic half-open period.',
+      formula: 'sum(values[S..E-1]) / (E - S)', unit: metric.unitLong ?? metric.unit,
+      rankable: false, requiresSequence: true,
     });
   }
   if (declared.includes('PERCENT')) {
     bases.push({
       id: 'segmented_growth', label: 'Segmented growth',
-      description: 'Separate percent changes for each segment A→B and B→C on one shared universe (Compare).',
-      formula: '((B / A) - 1) * 100 for A→B; ((C / B) - 1) * 100 for B→C', unit: '%',
-      rankable: true, rankDirection: direction, rankWording, requiresSequence: false,
+      description: 'Endpoint percent changes for the selected segments (Compare).',
+      formula: '((value(E) / value(S)) - 1) * 100 per selected interval', unit: '%',
+      rankable: false, requiresSequence: false,
     });
   }
-  return bases;
+  return bases.map((basis) => ({ ...basis, workspace: 'compare' }));
 }
 
 /** Bases for one metric: backend catalog when present, GDP-generic otherwise, plus Compare-operation documentation entries. */
 export function basesForMethodMetric(familyKey, metric) {
   const base = catalogBases(metric) ?? (familyKey === 'gdp_per_capita' || familyKey === 'gdp_total' ? gdpBasesForMetric(metric) : []);
-  return [...base, ...compareBasesForMetric(metric, base)];
+  const annual = [];
+  if (metric.key === 'current_account') {
+    annual.push({ id: 'stored_level', label: 'Stored current-account balance', description: 'Raw annual signed US-dollar balance in Overview, Data and Rank.',
+      formula: 'value(t) = stored WDI observation', unit: metric.unitLong ?? metric.unit, rankable: true,
+      rankDirection: 'DESC', rankWording: 'Ordinal rank by nominal balance in the selected year.', workspace: 'annual' });
+  }
+  if (catalogBases(metric) && metric.validChangeTypes?.includes('YOY')) {
+    annual.push({ id: 'annual_yoy', label: 'Year-over-year growth (Data / YoY)', description: 'Annual change using consecutive observations when the metric declares YoY.',
+      formula: '((value(t) / value(t-1)) - 1) * 100', unit: '%', rankable: true,
+      rankDirection: 'DESC', rankWording: 'Highest annual percentage change first, ordinal positions.', workspace: 'annual' });
+  }
+  return [...base, ...annual, ...compareBasesForMetric(metric, base)];
 }
 
 function cleanMetric(entry) {

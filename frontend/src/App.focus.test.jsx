@@ -199,7 +199,7 @@ describe('application focus-country behavior', () => {
     await flushReact(act);
     expect(stub.calls.some((href) => href.includes('/api/comparison/level') && href.includes('country=USA'))).toBe(true);
     const header = container.querySelector('.app-header');
-    expect(header.querySelector('.eyebrow').textContent).toBe('World Bank WDI · USA');
+    expect(header.querySelector('.eyebrow').textContent).toBe('Source: World Bank WDI · USA');
     expect(header.querySelector('h1').textContent).toBe('United States — 2014 → 2024');
     expect(container.textContent).toContain('Above United States');
     openCollapsibleLists(container);

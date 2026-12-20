@@ -142,7 +142,7 @@ describe('App navigation', () => {
       // eslint-disable-next-line no-await-in-loop
       await flushReact(act);
       const header = container.querySelector('.app-header');
-      expect(header.querySelector('.eyebrow').textContent).toBe('World Bank WDI');
+      expect(header.querySelector('.eyebrow').textContent).toBe('Source: World Bank WDI');
       expect(header.querySelector('h1').textContent).toBe('Economic data analysis');
       expect(header.querySelector('h1').textContent).not.toContain('ranking');
       cleanup();
@@ -160,7 +160,7 @@ describe('App navigation', () => {
     const { container, cleanup } = renderApp();
     await flushReact(act);
     const header = container.querySelector('.app-header');
-    expect(header.querySelector('.eyebrow').textContent).toBe('World Bank WDI · USA');
+    expect(header.querySelector('.eyebrow').textContent).toBe('Source: World Bank WDI · USA');
     expect(header.querySelector('h1').textContent).toContain('United States');
     expect(header.querySelector('h1').textContent).toContain('2022');
     expect(header.textContent).not.toMatch(/ranking/i);
@@ -178,7 +178,7 @@ describe('App navigation', () => {
     const { container, cleanup } = renderApp();
     await flushReact(act);
     const header = container.querySelector('.app-header');
-    expect(header.querySelector('.eyebrow').textContent).toBe('World Bank WDI · IND');
+    expect(header.querySelector('.eyebrow').textContent).toBe('Source: World Bank WDI · IND');
     expect(header.querySelector('h1').textContent).toBe('India — 2020 → 2022');
     expect(header.querySelector('h1').textContent).not.toContain('2024');
     expect(container.querySelector('#navdrawer-trigger').textContent).toContain('Movement');
@@ -195,7 +195,7 @@ describe('App navigation', () => {
     const first = renderApp();
     await flushReact(act);
     let header = first.container.querySelector('.app-header');
-    expect(header.querySelector('.eyebrow').textContent).toBe('World Bank WDI');
+    expect(header.querySelector('.eyebrow').textContent).toBe('Source: World Bank WDI');
     expect(header.querySelector('h1').textContent).toBe('Entity comparison');
     expect(header.textContent).not.toContain('USA');
     expect(header.textContent).not.toContain('United States');
@@ -206,7 +206,7 @@ describe('App navigation', () => {
     const second = renderApp();
     await flushReact(act);
     header = second.container.querySelector('.app-header');
-    expect(header.querySelector('.eyebrow').textContent).toBe('World Bank WDI');
+    expect(header.querySelector('.eyebrow').textContent).toBe('Source: World Bank WDI');
     expect(header.querySelector('h1').textContent).toBe('Data status & refresh');
     expect(header.textContent).not.toContain('USA');
     expect(header.textContent).not.toContain('2022');

@@ -87,10 +87,21 @@ function BasisDetail({ family, metric, basis }) {
   const guide = BASIS_GUIDE[basis.id] ?? null;
   const familyGuide = FAMILY_GUIDE[family.key] ?? null;
   const source = METRIC_SOURCES[metric.key] ?? { file: null, label: 'Backend metric registry and engine code' };
-  // GDP movement uses ordinal positions with deterministic ISO3 tie-breaks;
-  // the specialist families use competition ranking (1, 1, 3).
   const isGdp = family.key === 'gdp_per_capita' || family.key === 'gdp_total';
-  const descriptiveIndex = basis.id === 'cpi_index_annual';
+  const compareOnly = basis.workspace === 'compare';
+  const annualOnly = basis.workspace === 'annual';
+  const descriptive = basis.id === 'cpi_index_annual' || basis.id === 'fx_annual_rate';
+  const crossRate = basis.id === 'cross_rate';
+  const storedAnnual = basis.id.endsWith('_annual_value') || ['cpi_inflation_annual', 'deflator_annual', 'res_annual_stock'].includes(basis.id);
+  const caveats = [...(guide?.caveats ?? []), ...(basis.caveats ?? [])];
+  const formula = guide?.formula ?? basis.formula;
+  const benchmark = compareOnly
+    ? crossRate ? 'No peer benchmark or gap is calculated for the bilateral conversion.' : 'Compare has no leave-one-out peer benchmark. Where comparable, the gap is the first entity’s result minus the second entity’s result.'
+    : annualOnly || descriptive || basis.id === 'level'
+      ? 'No peer benchmark is calculated for this basis.'
+      : family.key === 'external' && basis.benchmarkType
+        ? `Leave-one-out ${basis.benchmarkType} of eligible economies, excluding the focus. Gap = focus − benchmark, in ${basis.gapUnit}.`
+        : familyGuide?.benchmark;
   return (
     <div className="card methodology-detail" role="region" aria-label={`${basis.label} methodology`}>
       <h3>{metric.key === 'inflation_cpi_index' ? 'Consumer Price Index' : `${metric.label} — ${basis.label}`}</h3>
@@ -99,8 +110,8 @@ function BasisDetail({ family, metric, basis }) {
         <DetailRow label="What this measures">{basis.description ?? basis.question ?? basis.label}</DetailRow>
         {guide?.how ? <DetailRow label="How it is calculated">{guide.how}</DetailRow> : null}
         <DetailRow label="Formula">
-          {basis.formula ? (
-            <span className="formula-scroll">{basis.formula}</span>
+          {formula ? (
+            <span className="formula-scroll">{formula}</span>
           ) : (
             <span>{basis.formulaAbsent ?? 'Not applicable — this basis is descriptive; see how it is calculated above.'}</span>
           )}
@@ -108,38 +119,28 @@ function BasisDetail({ family, metric, basis }) {
         {guide?.period ? <DetailRow label="Period">{guide.period}</DetailRow> : null}
         <DetailRow label="Ranking">
           {!rankable
-            ? 'Not ranked — descriptive basis, no cross-economy ordering.'
-            : `${basis.rankDirection ? `${basis.rankDirection}, ` : ''}${basis.rankWording ?? 'ordered under the registry direction'}${!isGdp ? ' Competition ranking (1, 1, 3).' : ''}`}
+            ? 'No cross-economy rank is calculated for this basis.'
+            : `${basis.rankDirection ? `${basis.rankDirection}, ` : ''}${basis.rankWording ?? 'Ordered under the registry direction.'}${isGdp || annualOnly ? ' Distinct ordinal positions, ties broken by ISO3.' : ' Competition ranking (1, 1, 3).'}${storedAnnual ? ' Data and Rank use the stored annual observation and ordinal ISO3 tie-break.' : ''}`}
         </DetailRow>
-        {familyGuide?.benchmark && !descriptiveIndex ? (
-          <DetailRow label="Benchmark">
-            {familyGuide.benchmark}
-            {basis.gapUnit ? ` Gaps expressed in ${basis.gapUnit}.` : ''}
-          </DetailRow>
-        ) : null}
+        <DetailRow label="Benchmark">{benchmark}{basis.gapUnit && family.key !== 'external' ? ` Gaps expressed in ${basis.gapUnit}.` : ''}</DetailRow>
         {guide?.eligibility ? <DetailRow label="Eligibility">{guide.eligibility}</DetailRow> : null}
-        {!descriptiveIndex ? <DetailRow label="Observed vs Like-for-like">
-          Identical formulas on two universes. Observed: each period uses every eligible economy holding
-          that period’s required data, so the population can change between periods. Like-for-like: one
-          frozen universe of economies present in every compared period, so composition never changes.
-          In Movement, like-for-like positions are derived comparisons inside that common universe —
-          not World Bank ranks. In Compare, like-for-like custom groups sum only members present in
-          every required year, and the observed-minus-like-for-like difference is reported separately
-          as the membership (coverage) effect; official aggregates are never compared like-for-like
-          against a country universe, because those populations are not comparable.
-        </DetailRow> : null}
-        {familyGuide?.universe && !descriptiveIndex ? <DetailRow label="Universe">{familyGuide.universe}</DetailRow> : null}
+        <DetailRow label="Observed vs Like-for-like">
+          {annualOnly || crossRate ? 'This basis describes an annual result or a single bilateral conversion. There is no shared multi-period rank cohort.' : descriptive ? 'Movement can limit the displayed level observations to economies with all selected years. The level stays descriptive with no rank or benchmark.' : compareOnly ?
+            'Observed uses the selected entities’ available observations or member coverage. Like-for-like freezes membership across the required observations. Single-series transforms may still exclude a non-computable country from an individual interval rank, so check its denominator. Group totals use common members and weighted ratios use sums of required legs. The membership effect separates observed and common-member absolute changes. Official aggregates have published coverage and cannot participate in a like-for-like gap.' :
+            'Movement uses all eligible economies with the required data for each observed period. Like-for-like intersects the calculable period sets into one common cohort. Positions are application-derived. In Compare, selected entities use their own observations, group calculations use member coverage, and the common reference set excludes selected participants. Single-series Compare ranks can exclude invalid transforms separately by interval; multi-leg Compare bases also test calculability across the selected intervals. Published aggregates have no comparable common-member universe.'}
+        </DetailRow>
+        <DetailRow label="Universe">{compareOnly ? 'Selected entities and their applicable coverage. Any country rank uses the eligible country population for the operation; selected official aggregates and custom groups are outside that ranking.' : annualOnly ? 'Eligible economies with a valid selected-year observation or calculable annual pair; official aggregates are excluded from ranks.' : descriptive ? 'Selected economy’s published observation. There is no country-ranking cohort.' : familyGuide?.universe}</DetailRow>
         <DetailRow label="Units">{basis.unit ?? metric.unit}</DetailRow>
-        {guide?.distinct ? <DetailRow label="Why this basis is distinct">{guide.distinct}</DetailRow> : null}
+        <DetailRow label="Why this basis is distinct">{basis.distinct ?? guide?.distinct}</DetailRow>
         {familyGuide?.missing ? <DetailRow label="Missing data">{familyGuide.missing}</DetailRow> : null}
         <DetailRow label="WDI indicator" mono>{metric.indicatorCode}</DetailRow>
         <DetailRow label="Source">{source.label}</DetailRow>
-        {guide?.caveats && guide.caveats.length > 0 ? (
+        {caveats.length > 0 ? (
           <div className="span-all">
             <dt>Caveats</dt>
             <dd>
               <ul className="warnings">
-                {guide.caveats.map((caveat, i) => (
+                {caveats.map((caveat, i) => (
                   <li key={i}>{caveat}</li>
                 ))}
               </ul>
@@ -277,7 +278,7 @@ export default function Methodology() {
             source="World Bank World Development Indicators"
             indicatorCode={metric?.indicatorCode ?? null}
             derived="Documentation of backend-declared operations; nothing here calculates"
-            formula={basis?.formula ?? null}
+            formula={BASIS_GUIDE[basis?.id]?.formula ?? basis?.formula ?? null}
           >
             <p className="footnote">
               Methodology references for this family:{' '}

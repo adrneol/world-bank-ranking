@@ -145,7 +145,7 @@ function HeaderIdentity({ view, country, focusName, year, yearA, yearB }) {
   const { primary, secondary } = getHeaderContext({ view, country, focusName, year, yearA, yearB });
   return (
     <div>
-      <p className="eyebrow">{primary}</p>
+      <p className="eyebrow">Source: {primary}</p>
       <h1>{secondary}</h1>
     </div>
   );
@@ -737,7 +737,7 @@ export default function App() {
           <div className="brand-row">
             <img
               src="/world-data-rankings-icon.png"
-              alt="World Data Rankings"
+              alt="WDI Research Explorer"
               className="brand-icon"
               width="56"
               height="56"
@@ -996,12 +996,15 @@ export default function App() {
 
         <footer className="app-footer">
           <p>
-            Source data: World Bank World Development Indicators. All ranks shown here are calculated by this
-            application — the World Bank does not publish them.
+            Source data: The World Bank: World Development Indicators (source 2). This independent application
+            calculates its own ranks, changes and benchmarks without World Bank affiliation or endorsement.
           </p>
           <nav aria-label="Data sources and documentation">
             <a href="https://data.worldbank.org/">Official World Bank data</a>
             <a href="https://datahelpdesk.worldbank.org/knowledgebase/articles/889392">World Bank Indicators API</a>
+            <a href="https://www.worldbank.org/ext/en/legal/terms-conditions/datasets">World Bank data terms</a>
+            <a href="/data-attribution.txt">Indicator source credits</a>
+            <a href="/third-party-notices.txt">Software notices</a>
             {publicReadApiEnabled ? <a href="/public-data/">This project’s public API</a> : null}
             <a href="/methodology/">Methodology</a>
           </nav>

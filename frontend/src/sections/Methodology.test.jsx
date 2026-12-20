@@ -248,8 +248,18 @@ describe('Methodology page', () => {
     const formula = container.querySelector('.formula-scroll');
     expect(formula).toBeTruthy();
     expect(formula.textContent).toContain('((current / previous) - 1) * 100');
-    // Units fall back to the metric unit rather than vanishing.
-    expect(container.textContent).toContain('current US$');
+    // The derived output is percentage growth even for a currency-valued input.
+    const unit = [...container.querySelectorAll('dt')].find((label) => label.textContent === 'Units');
+    expect(unit.nextElementSibling.textContent).toBe('%');
+    clickBreadcrumb(container, 'Total GDP');
+    await flushReact(act);
+    clickButton(container, 'Explore →');
+    await flushReact(act);
+    clickReadForBasis(container, 'Absolute change');
+    await flushReact(act);
+    const benchmark = [...container.querySelectorAll('dt')].find((label) => label.textContent === 'Benchmark');
+    expect(benchmark.nextElementSibling.textContent).toMatch(/no leave-one-out peer benchmark/);
+    expect(container.textContent).toContain('A→B, B→C and A→C');
     cleanup();
   });
 });

@@ -126,11 +126,22 @@ describe('methodology tree', () => {
     // Existing specialist CAGR basis suppresses the generic Compare CAGR entry (no duplicate).
     expect(trade.map((b) => b.id)).not.toContain('cagr');
     expect(trade.map((b) => b.id)).toContain('period_total_growth');
+    expect(trade.find((b) => b.id === 'period_total_growth').rankable).toBe(false);
+    expect(trade.find((b) => b.id === 'compare_period_total').formula).toBe('sum(values[S..E-1])');
+    expect(trade.find((b) => b.id === 'compare_period_average').rankable).toBe(false);
     const gdp = compareBasesForMetric(metric({ validChangeTypes: ['ABSOLUTE', 'PERCENT', 'YOY', 'CAGR'], periodAggregation: [] }));
     expect(gdp.map((b) => b.id)).toEqual(['absolute_change', 'cagr', 'segmented_growth']);
     expect(compareBasesForMetric(metric({ validChangeTypes: ['PP'] })).map((b) => b.id)).toEqual(['pp_change']);
     expect(compareBasesForMetric(metric({ validChangeTypes: ['INDEX_POINT'] })).map((b) => b.id)).toEqual(['index_point_change']);
     expect(compareBasesForMetric(null)).toEqual([]);
+  });
+
+  it('documents descriptive, annual and Compare results with their distinct rules', () => {
+    const index = compareBasesForMetric(metric({ observationType: 'INDEX', rankingDirection: 'NEUTRAL', validChangeTypes: ['ABSOLUTE', 'INDEX_POINT'] }));
+    expect(index.every((basis) => basis.rankable === false && basis.workspace === 'compare')).toBe(true);
+    const trade = basesForMethodMetric('trade', metric({ key: 'exports_current', subject: 'trade', validChangeTypes: ['ABSOLUTE', 'YOY'], tradeBases: [{ id: 'exp_annual_value' }] }));
+    expect(trade.find((basis) => basis.id === 'annual_yoy')).toMatchObject({ workspace: 'annual', unit: '%', rankDirection: 'DESC' });
+    expect(BASIS_GUIDE.ca_average_gdp.formula).toContain('100 / (E-S)');
   });
 
   it('documents every Compare-operation basis id in BASIS_GUIDE', () => {

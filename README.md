@@ -1,4 +1,4 @@
-# World Bank Economic Research Platform
+# WDI Research Explorer
 
 An independent economic research application built on World Bank World Development Indicators (WDI, source 2). It lets you explore eligible economies, official aggregates and custom groups through inspectable observations, documented calculations, coverage evidence and provenance — with serious attention to numerical correctness, database integrity, refresh reliability and measurement-backed optimization.
 
@@ -60,4 +60,4 @@ Start at the [documentation index](docs/README.md): user guidebook with screensh
 
 ## Licence status
 
-No software licence file has been added yet: the project owner’s licence choice and copyright details are pending, so the code is currently **all rights reserved** until a `LICENSE` is published. Dependency licences are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). World Bank data remains subject to World Bank terms regardless of the eventual code licence (see attribution doc).
+The original application code is currently **all rights reserved**. The owner’s software licence approval and copyright details are pending. Third-party software retains its own licence terms, documented in [Third-Party Notices](THIRD_PARTY_NOTICES.md). World Bank WDI data is governed separately by the applicable dataset and indicator terms. See [Data Sources and Attribution](docs/DATA_SOURCES_AND_ATTRIBUTION.md).

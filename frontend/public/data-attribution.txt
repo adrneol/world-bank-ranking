@@ -1,0 +1,67 @@
+WDI Research Explorer — data attribution
+
+The World Bank: World Development Indicators (source 2): the providers listed below.
+All 20 selected WDI series display CC BY 4.0 in the World Bank indicator metadata
+reviewed on 2026-12-21. The World Bank dataset terms include additional terms and
+indicator-specific exceptions. Review the current metadata before redistribution.
+
+World Bank dataset terms:
+https://www.worldbank.org/ext/en/legal/terms-conditions/datasets
+Data Catalog licensing:
+https://datacatalog.worldbank.org/public-licenses
+WDI Data Catalog dataset record:
+https://datacatalog.worldbank.org/search/dataset/0037712/world-development-indicators
+CC BY 4.0:
+https://creativecommons.org/licenses/by/4.0/
+
+GDP at current and constant US-dollar prices — national statistical offices and
+central banks, OECD National Accounts and World Bank estimates:
+https://data.worldbank.org/indicator/NY.GDP.PCAP.CD
+https://data.worldbank.org/indicator/NY.GDP.PCAP.KD
+https://data.worldbank.org/indicator/NY.GDP.MKTP.CD
+https://data.worldbank.org/indicator/NY.GDP.MKTP.KD
+
+GDP in international dollars — World Bank International Comparison Program,
+Eurostat and OECD PPP programmes, OECD National Accounts, IMF World Economic
+Outlook and World Bank estimates:
+https://data.worldbank.org/indicator/NY.GDP.PCAP.PP.CD
+https://data.worldbank.org/indicator/NY.GDP.PCAP.PP.KD
+https://data.worldbank.org/indicator/NY.GDP.MKTP.PP.CD
+https://data.worldbank.org/indicator/NY.GDP.MKTP.PP.KD
+
+Consumer price index and CPI inflation — IMF International Financial Statistics:
+https://data.worldbank.org/indicator/FP.CPI.TOTL
+https://data.worldbank.org/indicator/FP.CPI.TOTL.ZG
+
+GDP-deflator inflation, exports and imports — national statistical offices,
+central bank national accounts and World Bank estimates:
+https://data.worldbank.org/indicator/NY.GDP.DEFL.KD.ZG
+https://data.worldbank.org/indicator/NE.EXP.GNFS.CD
+https://data.worldbank.org/indicator/NE.IMP.GNFS.CD
+
+FDI net inflows — IMF Balance of Payments, supplemented by UNCTAD and national sources:
+https://data.worldbank.org/indicator/BX.KLT.DINV.CD.WD
+
+FDI as a share of GDP — IMF International Financial Statistics and Balance of
+Payments, World Bank International Debt Statistics and GDP estimates, OECD GDP estimates:
+https://data.worldbank.org/indicator/BX.KLT.DINV.WD.GD.ZS
+
+Official exchange rate and reserves excluding gold — IMF International Financial Statistics:
+https://data.worldbank.org/indicator/PA.NUS.FCRF
+https://data.worldbank.org/indicator/FI.RES.XGLD.CD
+
+Current-account balance — IMF Balance of Payments Statistics:
+https://data.worldbank.org/indicator/BN.CAB.XOKA.CD
+
+Personal remittances — IMF balance-of-payments data and World Bank estimates:
+https://data.worldbank.org/indicator/BX.TRF.PWKR.CD.DT
+
+Population — UN World Population Prospects and population/vital statistics,
+national statistical offices, Eurostat demographic statistics:
+https://data.worldbank.org/indicator/SP.POP.TOTL
+
+Stored World Bank observations retain their source identity and vintage.
+Rankings, benchmarks, changes, calculated ratios and custom-group results are
+application-derived analyses. WDI Research Explorer is an independent project
+without affiliation, approval or endorsement from the World Bank.
+Software notices: /third-party-notices.txt

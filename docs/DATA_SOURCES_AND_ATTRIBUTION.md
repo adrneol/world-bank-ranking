@@ -8,21 +8,18 @@
 
 ## Attribution
 
-> The World Bank Group authorizes the use of this material subject to the terms and conditions on its website, [Legal](https://www.worldbank.org/en/about/legal).
-
-When reusing data or screenshots/exports from this application, attribute the underlying observations to the World Bank (WDI) and note that ranks, changes, benchmarks and other derived results are calculated by this application from those observations — the World Bank does not publish the rank values produced here.
+Attribute the underlying observations to **The World Bank: World Development Indicators (source 2)** and the data providers named in the indicator metadata. The public [indicator source credits](../frontend/public/data-attribution.txt) identify the providers and official metadata pages for all 20 canonical indicators. When using screenshots, exports or calculated results, identify the underlying WDI observations and the application's derived analyses. The World Bank does not publish the rank values produced here.
 
 ## Terms that govern the data (summary — official text controls)
 
-Per the World Bank Group Terms & Conditions (amended 25 July 2025) and the dataset-specific terms incorporated by reference for Data Catalog datasets:
+The World Bank dataset terms specify CC BY 4.0 as the default unless a dataset or indicator is labeled differently, with additional dispute-resolution and attribution conditions. The specific dataset terms take priority over conflicting general website terms. The WDI dataset record and metadata for all 20 selected indicators displayed CC BY 4.0 during the review on 21 December 2026. CC BY 4.0 permits copying, adaptation and redistribution, including commercial reuse, subject to its conditions. [World Bank dataset terms](https://www.worldbank.org/ext/en/legal/terms-conditions/datasets), [WDI dataset record](https://datacatalog.worldbank.org/search/dataset/0037712/world-development-indicators), [Data Catalog licensing](https://datacatalog.worldbank.org/public-licenses).
 
-- Use must comply with the applicable dataset terms; general site/API framing is non-commercial unless the specific dataset terms state otherwise. Confirm the WDI dataset page’s licence wording before any commercial redistribution of the data itself.
-- Proper attribution to the World Bank Group (and underlying providers where stated) is required.
-- **No endorsement/association:** do not represent or imply World Bank sponsorship, approval, or affiliation; World Bank names/logos are trademarks and are not used here as branding.
-- API use must stay within reasonable request volume and applicable terms.
-
-This summary is documentation, not legal advice and not a claim of compliance beyond following the published terms. Dataset-specific terms can differ per series — check the indicator’s DataBank/API metadata before reuse.
+- Retain source and provider credits, link the applicable terms and identify adaptations and application-derived analyses. Review current indicator metadata because third-party restrictions or different terms may apply. [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+- WDI Research Explorer is independent of the World Bank. Avoid implying sponsorship, affiliation or endorsement, and follow the World Bank's restrictions on its names, marks and emblems. [World Bank dataset terms](https://www.worldbank.org/ext/en/legal/terms-conditions/datasets).
+- The Indicators API provides authorized programmatic access under the applicable terms. [World Bank developer information](https://datahelpdesk.worldbank.org/knowledgebase/articles/889386-developer-information-overview).
 
 ## Code vs data licensing
 
-The eventual software licence for this codebase (see `LICENSE` when published; currently pending) covers only the original application code. It does **not** license World Bank data, and World Bank terms do not license the application code. Third-party software dependencies are listed in [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).
+The original application code has no published software licence at present. The proposed software licence, if approved by the owner, will cover the original application code. World Bank data remains subject to its own terms. Third-party software retains its applicable licences and notices. See [Third-Party Notices](../THIRD_PARTY_NOTICES.md).
+
+The committed `backend/test/fixtures/wb-snapshot.json` contains versioned WDI observations and source metadata. The Total GDP and Phase-5 fixtures combine documented WDI anchor observations with synthetic test rows. WDI-derived fixture data and underlying observations in screenshots remain subject to the data terms and provider credit above. Synthetic values are test inputs. Application artwork and screenshots have separate ownership considerations in addition to the underlying data terms. The owner can specify their licensing scope when approving the original software licence.
