@@ -68,6 +68,7 @@ export default function CompareUniversePanel({ universe }) {
   const nonComputable = excluded.nonComputable ?? [];
   const distinct = excluded.distinct ?? [];
   const missingObservations = universe.missingObservations ?? [];
+  const ranking = universe.ranking;
 
   return (
     <section className="compare-universe" aria-label="Like-for-like comparison universe">
@@ -79,6 +80,24 @@ export default function CompareUniversePanel({ universe }) {
         {universe.membershipHash ? ` Membership hash: ${universe.membershipHash}.` : ''}
       </p>
       <UniverseSummary universe={universe} />
+      {ranking ? (
+        <>
+          <p className="footnote">
+            {ranking.eligibleCount} economies have calculable ranking results in every selected interval; {ranking.referenceCount} remain after excluding the comparison participants from that ranking reference set. The raw-complete coverage and group membership shown above retain their observation-based rules.
+          </p>
+          <CountryList label="Countries in the common ranking cohort" iso3List={ranking.eligible} emptyText="No raw-complete economy has a calculable ranking result in every selected interval." />
+          {ranking.excluded.length > 0 ? (
+            <details className="universe-details">
+              <summary>Raw-complete economies excluded from rankings ({ranking.excluded.length})</summary>
+              <ul className="universe-list">
+                {ranking.excluded.map(entry => (
+                  <li key={entry.iso3}><span className="mono">{entry.iso3}</span> — formula unavailable in {entry.intervals.join(', ')}</li>
+                ))}
+              </ul>
+            </details>
+          ) : null}
+        </>
+      ) : null}
       <details className="universe-details">
         <summary>Exclusion ledger ({distinct.length} countries)</summary>
         {participants.length > 0 ? (

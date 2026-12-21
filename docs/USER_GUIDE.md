@@ -81,20 +81,20 @@ Bases depend on the metric family (full list in [Analytical Methodology](ANALYTI
 
 ## Compare
 
-**Purpose:** compare two entities — countries, official aggregates, or custom groups (your own member sums/weighted ratios where the metric supports them) — under one registered operation. **Controls:** Entity A/B (Country/Aggregate/Group), Analysis, Metric, **Basis**, **Comparison mode** (Observed/Like-for-like), **Start year** (required), **Middle year** (optional partition), **End year** (optional; operations use A→C when supplied, else A→B, and report unused years).
+**Purpose:** compare two entities — countries, official aggregates, or custom groups (your own member sums/weighted ratios where the metric supports them) — under one registered operation. **Controls:** Entity A/B (Country/Aggregate/Group), Analysis, Metric, **Basis**, **Comparison mode** (Observed/Like-for-like), **Start year** (required), **Middle year** (optional partition), **End year** (required for two-endpoint UI methods). With three ordered years, endpoint methods report the adjacent intervals and full span.
 
-Available operations depend on the metric’s declared capabilities: Level, Absolute change, Percent change, Percentage-point change, Index-point change, CAGR, Cross-rate (FX only), Period total/average, Movement period total/average, Cumulative inflation, Growth in adjacent period totals, and Segmented growth — each labelled exactly as in the Methodology tab. Comparability guards matter: raw FX levels and CPI index levels are not meaningfully comparable across countries, so those level comparisons are refused with an explanation; custom groups require a group-capable metric (SUM totals or weighted ratios).
+Available operations depend on the metric’s declared capabilities. Period Reserve-Stock Change reports percent growth, Absolute change reports the applicable monetary difference, and CAGR reports annualized growth. Differences of rates and indexes are shown in percentage points and index points respectively. Absolute FX changes remain available for each economy, with the cross-economy gap and shared plot unavailable when currency denominations cannot be verified. FX percentage change and cross-rates retain their own meanings. Raw FX and CPI index level comparisons between different countries are refused. Custom groups require a group-capable metric (SUM totals or weighted ratios).
 
 ![Compare Observed](assets/screenshots/compare/compare-observed-light-1440.png)
 *India vs United States, Total GDP (current US$), Observed mode.*
 
 ![Compare Like-for-like](assets/screenshots/compare/compare-like-for-like-light-1440.png)
-*Same entities in Like-for-like mode: the Common universe panel shows candidates (213), complete-at-every-year (202), peer reference set (200) and exclusions (13) — the frozen population both sides are measured on.*
+*Same entities in Like-for-like mode: the Common universe panel shows candidates (213), complete-at-every-year (202), peer reference set (200) and exclusions (13). For transformed rankings the panel also shows the mathematically eligible ranking cohort separately.*
 
 ![Compare percent change](assets/screenshots/compare/compare-bar-fixed-light-1440.png)
 *Percent-change comparison; charts can be switched between bar and line with Auto/Fixed Y-scales.*
 
-**Like-for-like in Compare** freezes one completeness rule for both entities: a country counts only when it has every required observation for every selected interval, and custom-group subtotals use only those common members (the observed-minus-like-for-like gap is reported as the membership/coverage effect). Official aggregates keep their published values in Observed mode, but a like-for-like comparison of an aggregate against a country universe is marked unavailable — the populations are not comparable. When in doubt, read “How coverage is handled” under the mode toggle.
+**Like-for-like in Compare** preserves common raw observation coverage for custom-group subtotals and weighted ratios. Country rankings use a separate common population of economies with calculable results in every selected ranking interval. The Common universe panel identifies raw-complete economies that fail a mathematical condition, such as a zero growth base. The observed-minus-common-member change remains the membership/coverage effect. Official aggregates keep their published values in Observed mode, and like-for-like gaps involving them are unavailable. When in doubt, read “How coverage is handled” under the mode toggle.
 
 ## Coverage
 
@@ -121,7 +121,7 @@ Available operations depend on the metric’s declared capabilities: Level, Abso
 
 **1. India’s development over time.** Overview → India, GDP per capita. Compare **Nominal — Current US$** (what income was measured in current dollars) with **Real — Constant 2015 US$** (inflation-adjusted) and **PPP — Constant 2021 intl$** (price-level-adjusted). Same economy, three different questions — never interchange them.
 
-**2. India vs another economy.** Compare → Entity A India, Entity B United States, Analysis Total GDP, Metric Current US$, Basis *Level*, years 2000/2010/2020, Observed. Then switch Basis to *Period endpoint change* and mode to *Like-for-like*: levels answer “how large”, percent change answers “how fast”, and like-for-like freezes the peer universe behind ranks/benchmarks (see screenshots above).
+**2. India vs another economy.** Compare → Entity A India, Entity B United States, Analysis Total GDP, Metric Current US$, Basis *Level*, years 2000/2010/2020, Observed. Then switch Basis to *Period endpoint change* and mode to *Like-for-like*. Levels answer “how large” and percent change answers “how fast”. Like-for-like freezes the mathematically eligible population behind transformed country ranks.
 
 **3. Two periods: 2000–2010 vs 2010–2020.** Movement → Start 2000, Middle 2010, End 2020. GDP growth basis reports each segment and the full 2000→2020 span; flows (exports/FDI/remittances under their metrics) report period totals/averages over the same partition. In Compare, Segmented growth and Growth in adjacent period totals formalize the same partition for two entities.
 

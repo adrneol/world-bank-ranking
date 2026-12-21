@@ -717,7 +717,9 @@ function IntervalAnalysis({ data, metricKey, countryNames, analysisLabel, chartT
               )}
               {gap?.value != null && interval.kind !== 'level' ? (
                 <p className="footnote">{gap.value > 0 ? `Entity A's result is higher by ${resultAmount(Math.abs(gap.value), gapUnit, metricKey)}.` : gap.value < 0 ? `Entity B's result is higher by ${resultAmount(Math.abs(gap.value), gapUnit, metricKey)}.` : 'The entity results are equal.'} This describes the selected measure only; it does not imply overall economic superiority.</p>
-              ) : gap?.value == null && interval.kind !== 'level' ? <p className="footnote">No gap is calculated unless both entity results are valid and complete.</p> : null}
+              ) : gap?.value == null && interval.kind !== 'level' ? <p className="footnote">{gap?.reason === 'INCOMPATIBLE_QUOTATION'
+                ? data.capability?.detail ?? 'Absolute changes in distinct local currency units cannot be compared.'
+                : 'No gap is calculated unless both entity results are valid and complete.'}</p> : null}
             </section>
             <IntervalObservations interval={interval} metricKey={metricKey} labelA={labelA} labelB={labelB} />
             <details className="compare-evidence">
@@ -754,6 +756,7 @@ function showIntervalGap(gap, metricKey, fallbackUnit) {
 
 function IntervalResultChart({ intervals, operation, analysisLabel, labelA, labelB, metricKey, mode, chartType, onChartType }) {
   const [periodView, setPeriodView] = useResearchPreference(`compare:${metricKey}:${operation}:period-view`, 'interval');
+  if (intervals.some(interval => interval.gap?.reason === 'INCOMPATIBLE_QUOTATION')) return null;
   const chartIntervals = intervals.filter((interval) => {
     if (interval.kind === 'level') return false;
     if (operation === 'period_total_growth') return interval.kind === 'period_total_growth';
@@ -1144,13 +1147,13 @@ export default function Compare({
               </div>
               <p className="footnote mode-hint">
                 {groupMode === 'like_for_like'
-                  ? 'One frozen set of complete country observations.'
+                  ? 'Common observation coverage and a mathematically eligible ranking cohort.'
                   : 'Each entity’s stored values for the selected periods.'}
               </p>
               <details className="compare-mode-evidence">
                 <summary>How coverage is handled</summary>
                 <div className="compare-evidence-body">
-                  <p>Like-for-like admits a country only when its required observations are complete for every selected interval. Official aggregates retain their published World Bank values; their comparison to a common country universe is marked unavailable when the populations are not comparable.</p>
+                  <p>Like-for-like group membership requires complete observations. Transformed country rankings also require a valid calculation in every selected ranking interval. Official aggregates retain their published World Bank values, and like-for-like gaps involving those aggregates are unavailable.</p>
                   <p>Observed uses each entity’s stored values. A custom-group subtotal with missing members is labelled partial coverage, and dependent calculations are blocked.</p>
                 </div>
               </details>

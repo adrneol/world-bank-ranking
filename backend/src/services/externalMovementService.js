@@ -442,9 +442,10 @@ export async function buildExternalMovement(db, options = {}) {
     // Period: every required year of every compared period (union span).
     const union = [...new Set(lflKeys.flatMap((k) => fullSpan(k)))].sort((a, b) => a - b);
     if (basisId === EXTERNAL_BASES.RES_CHANGE) {
-      // Endpoint basis: validity at S, M?, E.
-      const need = hasMid ? [S, M, E] : [S, E];
-      return need.every((y) => Number.isFinite((resYmOf(iso).get(y))));
+      // Reserve endpoints must be calculable in every ranked interval.
+      // Finite raw endpoints alone do not establish valid growth.
+      const values = resYmOf(iso);
+      return periods.every(p => reserveStockChange(values.get(p.s), values.get(p.e)).computable);
     }
     // Sequence bases: every leg complete over the union span.
     const needLegs = legs.includes('gdp') ? [caOrRemitMap(iso), gdpByIso.get(iso)]
@@ -466,12 +467,16 @@ export async function buildExternalMovement(db, options = {}) {
   const observed = lflKeys.map((k) => {
     const { values, incomplete, requiredYears } = valuesFor(allIsos, k);
     const res = buildExternalSection({ values, focusIso3, basisId, requiredYears, label: k, isYear: isAnnual, metric });
-    return { ...res, universe: 'observed', incompleteCount: incomplete.length };
+    const focusFailure = basisId === EXTERNAL_BASES.RES_CHANGE && !res.focus
+      ? incomplete.find(entry => entry.iso3 === focusIso3)?.reason : null;
+    return { ...res, universe: 'observed', incompleteCount: incomplete.length, ...(focusFailure ? { focusUnavailableReason: focusFailure } : {}) };
   });
+  const commonReserveFailure = basisId === EXTERNAL_BASES.RES_CHANGE
+    ? observed.find(section => section.focusUnavailableReason)?.focusUnavailableReason : null;
   const likeForLike = lflKeys.map((k) => {
     const { values, requiredYears } = valuesFor(lflCandidate, k);
     const res = buildExternalSection({ values, focusIso3, basisId, requiredYears, label: k, isYear: isAnnual, metric });
-    return { ...res, universe: 'like-for-like' };
+    return { ...res, universe: 'like-for-like', ...(!res.focus && commonReserveFailure ? { focusUnavailableReason: commonReserveFailure } : {}) };
   });
 
   function isAnnualLike(id) {

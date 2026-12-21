@@ -119,6 +119,7 @@ describe('methodology tree', () => {
       validChangeTypes: ['ABSOLUTE', 'PERCENT', 'YOY'], periodAggregation: [],
     }));
     expect(fx.map((b) => b.id)).toEqual(['absolute_change', 'cross_rate', 'segmented_growth']);
+    expect(fx.find(b => b.id === 'absolute_change').rankable).toBe(false);
     const trade = compareBasesForMetric(
       metric({ validChangeTypes: ['ABSOLUTE', 'PERCENT', 'YOY', 'CAGR'], periodAggregation: ['SUM', 'AVG'] }),
       [{ id: 'exp_period_cagr' }],
@@ -139,6 +140,8 @@ describe('methodology tree', () => {
   it('documents descriptive, annual and Compare results with their distinct rules', () => {
     const index = compareBasesForMetric(metric({ observationType: 'INDEX', rankingDirection: 'NEUTRAL', validChangeTypes: ['ABSOLUTE', 'INDEX_POINT'] }));
     expect(index.every((basis) => basis.rankable === false && basis.workspace === 'compare')).toBe(true);
+    expect(index.find(basis => basis.id === 'absolute_change').unit).toBe('index points');
+    expect(compareBasesForMetric(metric({ observationType: 'RATE', validChangeTypes: ['ABSOLUTE','PP'] })).map(basis=>basis.unit)).toEqual(['percentage points','percentage points']);
     const trade = basesForMethodMetric('trade', metric({ key: 'exports_current', subject: 'trade', validChangeTypes: ['ABSOLUTE', 'YOY'], tradeBases: [{ id: 'exp_annual_value' }] }));
     expect(trade.find((basis) => basis.id === 'annual_yoy')).toMatchObject({ workspace: 'annual', unit: '%', rankDirection: 'DESC' });
     expect(BASIS_GUIDE.ca_average_gdp.formula).toContain('100 / (E-S)');

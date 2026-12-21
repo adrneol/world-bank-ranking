@@ -367,6 +367,12 @@ export function canCompare({ entityA, entityB, metric, operation }) {
     }
     return { allowed: false, reason: ENTITY_ERROR_CODES.NOT_AGGREGATABLE };
   }
+  // A country-level quotation identifies local currency units, not a shared
+  // denomination. Individual absolute changes are valid, but the gap between
+  // distinct economies cannot be established from the stored metadata.
+  if (operation === 'absolute_change' && metric.observationType === 'QUOTED_RATE' && entityA.iso3 !== entityB.iso3) {
+    return { allowed: false, reason: ENTITY_ERROR_CODES.INCOMPATIBLE_QUOTATION };
+  }
   return checkPointOperation(metric, operation);
 }
 

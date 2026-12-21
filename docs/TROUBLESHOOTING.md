@@ -40,7 +40,7 @@ Symptom → likely causes → safe diagnostics → recovery. Prefer read-only ch
 
 ## Like-for-like results differ from Observed / entities unavailable
 
-- **Expected:** like-for-like freezes the complete-case universe, so denominators/peers/positions change; entities missing any required year drop out (exclusion ledger lists them). In Compare, aggregates vs country-universe like-for-like is intentionally unavailable. This is composition control working — see [User Guide](USER_GUIDE.md#compare) / [Methodology](ANALYTICAL_METHODOLOGY.md#observed-vs-like-for-like).
+- **Expected** — like-for-like group coverage freezes the required observations, and transformed country ranks use the common mathematically eligible cohort across all ranked intervals. The ranking ledger identifies raw-complete economies whose transforms are unavailable, such as those with a zero growth base. Absolute FX gaps across unverified currency denominations and like-for-like gaps involving published aggregates are unavailable. See [User Guide](USER_GUIDE.md#compare) and [Methodology](ANALYTICAL_METHODOLOGY.md#observed-vs-like-for-like).
 
 ## Refresh appears slow
 

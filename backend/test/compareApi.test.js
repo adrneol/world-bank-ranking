@@ -861,6 +861,8 @@ test('compare API: Movement bases calculate AB, BC and AC from their own interva
     assert.deepEqual(intervals.map((interval) => interval.a.value), [10, 10, 20]);
     assert.deepEqual(intervals.map((interval) => interval.b.value), [0, 10, 10]);
     assert.equal(intervals[0].gap.value, 10);
+    assert.equal(intervals[0].a.unit, 'percentage points');
+    assert.equal(intervals[0].b.unit, 'percentage points');
     assert.equal(intervals[1].gap.value, 0);
     assert.equal(intervals[2].gap.value, 10);
     assert.deepEqual(intervals[0].observations.a[0].sourceValues.current_account.map((row) => row.value), [72.1e9]);
@@ -964,5 +966,162 @@ test('annual FX Compare refuses a multi-year interval with a precise period expl
     const invalid = await getJSON(base, query+'&yearC=2006');
     assert.equal(invalid.status,400);
     assert.match(invalid.body.error.message,/consecutive years/);
+  } finally { await close(); db.close(); }
+});
+
+test('F01: transformed like-for-like ranks share a calculable cohort while group coverage retains zero members', async () => {
+  const { db, repository } = await seedCompareDb();
+  const { base, close } = await startApp(db);
+  try {
+    const indicator = await repository.getIndicatorByMetricKey(db, 'exports_current');
+    await repository.upsertObservations(db, [0, 100, 1000].map((value, i) => ({
+      countryId: 'ZZZ', indicatorId: indicator.id, year: 2004 + i, value, wbLastUpdated: '2026-07-13',
+    })));
+    const query = '/api/compare?entityA=country:IND&entityB=country:USA&indicator=exports_current&yearA=2004&yearB=2005&yearC=2006';
+    for (const operation of ['percent_change', 'cagr']) {
+      const lfl = (await getJSON(base, `${query}&operation=${operation}&groupMode=like_for_like`)).body;
+      assert.deepEqual(lfl.universe.complete, ['CHN', 'IND', 'USA', 'ZZZ']);
+      assert.deepEqual(lfl.universe.ranking.eligible, ['CHN', 'IND', 'USA']);
+      assert.deepEqual(lfl.universe.ranking.reference, ['CHN']);
+      assert.deepEqual(lfl.universe.ranking.excluded, [{ iso3: 'ZZZ', intervals: ['AB', 'AC'] }]);
+      assert.deepEqual(lfl.results.comparison.intervalResults.map(x => x.a.rank.denominator), [3, 3, 3]);
+      assert.deepEqual(lfl.results.comparison.intervalResults.map(x => x.a.rank.position), [1, 1, 1]);
+      const observed = (await getJSON(base, `${query}&operation=${operation}&groupMode=observed`)).body;
+      assert.deepEqual(observed.results.comparison.intervalResults.map(x => x.a.rank.denominator), [3, 4, 4]);
+      assert.equal(observed.results.comparison.intervalResults[1].a.rank.position, 2);
+      const grouped = (await getJSON(base, `${query.replace('country:USA', 'group:CHN,ZZZ')}&operation=${operation}&groupMode=like_for_like`)).body;
+      assert.deepEqual(grouped.results.b.coverage.common, ['CHN', 'ZZZ']);
+      assert.equal(grouped.results.b.likeForLike['2004'].value, 200);
+      assert.equal(grouped.results.b.likeForLike['2006'].value, 1280);
+      assert.equal(grouped.results.comparison.intervalResults[2].b.computable, true);
+      assert.equal(grouped.universe.ranking.eligibleCount, 3);
+      assert.deepEqual(grouped.universe.ranking.reference, ['USA']);
+    }
+    const absolute = (await getJSON(base, `${query}&operation=absolute_change&groupMode=like_for_like`)).body;
+    assert.deepEqual(absolute.results.comparison.intervalResults.map(x => x.a.rank.denominator), [4, 4, 4]);
+    assert.ok(absolute.universe.ranking.eligible.includes('ZZZ'));
+  } finally { await close(); db.close(); }
+});
+
+test('F01/F04: reserve sign crossings are excluded from the entire common growth rank cohort', async () => {
+  const { db, repository } = await seedCompareDb();
+  const { base, close } = await startApp(db);
+  try {
+    const indicator = await repository.getIndicatorByMetricKey(db, 'reserves_ex_gold');
+    await repository.upsertObservations(db, [100, 200, -5].map((value, i) => ({
+      countryId: 'DEU', indicatorId: indicator.id, year: 2004 + i, value, wbLastUpdated: '2026-07-13',
+    })));
+    const query = '/api/compare?entityA=country:IND&entityB=country:DEU&indicator=reserves_ex_gold&yearA=2004&yearB=2005&yearC=2006';
+    for (const operation of ['percent_change', 'cagr']) {
+      const lfl = (await getJSON(base, `${query}&operation=${operation}&groupMode=like_for_like`)).body;
+      const intervals = lfl.results.comparison.intervalResults;
+      assert.deepEqual(lfl.universe.ranking.excluded, [{ iso3: 'DEU', intervals: ['BC', 'AC'] }]);
+      assert.deepEqual(intervals.map(x => x.a.rank.denominator), [3, 3, 3]);
+      assert.equal(intervals[0].a.rank.position, 2);
+      assert.equal(intervals[0].b.computable, true);
+      assert.equal(intervals[0].b.rank, undefined);
+      assert.equal(intervals[1].b.computable, false);
+      assert.equal(intervals[1].observations.b.at(-1).value, -5);
+      const observed = (await getJSON(base, `${query}&operation=${operation}&groupMode=observed`)).body;
+      assert.deepEqual(observed.results.comparison.intervalResults.map(x => x.a.rank.denominator), [4, 3, 3]);
+      assert.equal(observed.results.comparison.intervalResults[0].a.rank.position, 3);
+    }
+    const absolute = (await getJSON(base, `${query}&operation=absolute_change&groupMode=like_for_like`)).body;
+    assert.equal(absolute.results.comparison.intervalResults[1].b.value, -205);
+    assert.deepEqual(absolute.results.comparison.intervalResults.map(x => x.a.rank.denominator), [4, 4, 4]);
+    const { buildExternalMovement } = await import('../src/services/externalMovementService.js');
+    const movement = await buildExternalMovement(db, { metricKey: 'reserves_ex_gold', basis: 'res_period_change',
+      focusIso3: 'DEU', yearA: 2004, yearMid: 2005, yearB: 2006 });
+    assert.deepEqual(movement.observed.map(x => x.eligibleCount), [4, 3, 3]);
+    assert.deepEqual(movement.likeForLike.map(x => x.eligibleCount), [3, 3, 3]);
+    assert.equal(movement.observed[0].focus.value, 100);
+    assert.equal(movement.observed[1].focusUnavailableReason, 'sign_change_across_endpoints');
+    assert.ok(movement.likeForLike.every(x => x.focus === null && x.focusUnavailableReason === 'sign_change_across_endpoints'));
+  } finally { await close(); db.close(); }
+});
+
+test('F02: reserve-stock specialist growth, absolute difference and CAGR are distinct bases', async () => {
+  const { db } = await seedCompareDb();
+  const { base, close } = await startApp(db);
+  try {
+    const query = '/api/compare?entityA=country:IND&entityB=country:CHN&indicator=reserves_ex_gold&yearA=2004&yearC=2006';
+    const growth = await getJSON(base, `${query}&basis=res_period_change&operation=percent_change`);
+    assert.equal(growth.status, 200);
+    assert.ok(Math.abs(growth.body.results.comparison.a.value - 40) < 1e-10);
+    assert.equal(growth.body.results.comparison.a.unit, '%');
+    const absolute = await getJSON(base, `${query}&basis=reserves_ex_gold&operation=absolute_change`);
+    assert.equal(absolute.status, 200);
+    assert.equal(absolute.body.results.comparison.a.value, 20);
+    assert.equal(absolute.body.results.comparison.a.unit, 'current US$');
+    const cagr = await getJSON(base, `${query}&basis=reserves_ex_gold&operation=cagr`);
+    assert.equal(cagr.status, 200);
+    assert.ok(Math.abs(cagr.body.results.comparison.a.value - (Math.sqrt(1.4) - 1) * 100) < 1e-10);
+    assert.equal((await getJSON(base, `${query}&basis=res_period_change&operation=absolute_change`)).status, 400);
+  } finally { await close(); db.close(); }
+});
+
+test('F03: retain individual absolute FX changes but block incompatible gaps, shared trajectories and ranks', async () => {
+  const { db } = await seedCompareDb();
+  const { base, close } = await startApp(db);
+  try {
+    const query = '/api/compare?entityA=country:IND&entityB=country:USA&indicator=fx_official&yearA=2004&yearB=2005&yearC=2006';
+    for (const mode of ['observed', 'like_for_like']) {
+      const { status, body } = await getJSON(base, `${query}&operation=absolute_change&groupMode=${mode}`);
+      assert.equal(status, 200);
+      const comparison = body.results.comparison;
+      assert.ok(Math.abs(comparison.a.value - 1.4) < 1e-10);
+      assert.ok(Math.abs(comparison.b.value + 0.04) < 1e-10);
+      assert.equal(comparison.gap.value, null);
+      assert.equal(comparison.reason, 'INCOMPATIBLE_QUOTATION');
+      assert.match(comparison.detail, /local currency units/);
+      for (const interval of comparison.intervalResults) {
+        assert.ok(interval.a.computable && interval.b.computable);
+        assert.equal(interval.a.rank, undefined);
+        assert.equal(interval.b.rank, undefined);
+        assert.equal(interval.gap.reason, 'INCOMPATIBLE_QUOTATION');
+        assert.equal(interval.gap.value, null);
+        assert.equal(interval.annual, null);
+      }
+      const same = (await getJSON(base, `${query.replace('country:USA', 'country:IND')}&operation=absolute_change&groupMode=${mode}`)).body.results.comparison;
+      assert.equal(same.gap.value, 0);
+      assert.ok(same.intervalResults.every(x => x.a.rank === undefined && x.b.rank === undefined));
+      const percent = (await getJSON(base, `${query}&operation=percent_change&groupMode=${mode}`)).body.results.comparison;
+      assert.ok(percent.available);
+      assert.equal(percent.intervalResults[0].a.rank.denominator, 2);
+      assert.equal(percent.intervalResults[0].a.rank.direction, 'DESC');
+    }
+    const cross = (await getJSON(base, '/api/compare?entityA=country:IND&entityB=country:USA&indicator=fx_official&yearA=2004&operation=cross_rate')).body.results.comparison;
+    assert.ok(Math.abs(cross.value - 83.6 / 0.92) < 1e-10);
+  } finally { await close(); db.close(); }
+});
+
+test('F05: absolute rate and index differences use point units without changing source observations', async () => {
+  const { db, repository } = await seedCompareDb();
+  const { base, close } = await startApp(db);
+  try {
+    await repository.upsertIndicator(db, { ...METRICS.inflation_cpi_index, name: 'CPI index', source: 'World Development Indicators' });
+    const indicator = await repository.getIndicatorByMetricKey(db, 'inflation_cpi_index');
+    await repository.upsertObservations(db, [
+      { countryId: 'IND', year: 2004, value: 100 }, { countryId: 'IND', year: 2006, value: 125 },
+      { countryId: 'CHN', year: 2004, value: 90 }, { countryId: 'CHN', year: 2006, value: 100 },
+    ].map(x => ({ ...x, indicatorId: indicator.id, wbLastUpdated: '2026-07-13' })));
+    for (const [key, operation, unit, expected, gap] of [
+      ['inflation_cpi', 'pp_change', 'percentage points', -20, -30],
+      ['inflation_cpi_index', 'index_point_change', 'index points', 25, 15],
+    ]) {
+      const query = `/api/compare?entityA=country:IND&entityB=country:CHN&indicator=${key}&yearA=2004&yearC=2006`;
+      for (const method of ['absolute_change', operation]) {
+        const { status, body } = await getJSON(base, `${query}&operation=${method}`);
+        assert.equal(status, 200);
+        const comparison = body.results.comparison, interval = comparison.intervalResults[0];
+        assert.equal(comparison.a.value, expected);
+        assert.equal(comparison.a.unit, unit);
+        assert.equal(comparison.a.provenance.outputUnit, unit);
+        assert.equal(comparison.gap.value, gap);
+        assert.equal(interval.unit, unit);
+        assert.equal(interval.gapUnit, unit);
+        assert.notEqual(interval.observations.a[0].unit, unit);
+      }
+    }
   } finally { await close(); db.close(); }
 });

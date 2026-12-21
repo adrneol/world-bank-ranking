@@ -62,6 +62,24 @@ function renderFamily(Component, { metricKey, basis, endpoint, groups, payload }
   return { stub, container, cleanup: () => act(() => root.unmount()) || container.remove() };
 }
 
+it('explains an invalid reserve growth endpoint without describing present observations as missing', async () => {
+  const source = fixtures.external;
+  const basis = { ...source.basis, id: 'res_period_change', label: 'Period Reserve-Stock Change', unit: '%', gapUnit: 'percentage points' };
+  const unavailable = { ...source.observed[0], year: undefined, period: '2004→2014', basis,
+    requiredYears: [2004, 2014], focus: null, focusAvailable: false, focusUnavailableReason: 'sign_change_across_endpoints' };
+  const payload = { ...source, basis, kind: 'period', observed: [unavailable], likeForLike: [unavailable], annualSeries: null };
+  const view = renderFamily(ExternalMovement, { metricKey: 'reserves_ex_gold', basis: 'res_period_change',
+    endpoint: '/api/movement/external', groups: '/api/external/country-groups', payload });
+  try {
+    await flushReact(act);
+    expect(view.container.textContent).toContain('a required reserve-stock interval has a negative ending value');
+    expect(view.container.textContent).not.toContain('missing required World Bank observations');
+  } finally {
+    view.stub.restore();
+    view.cleanup();
+  }
+});
+
 describe.each(FAMILIES)('movement family focus ($id)', ({ Component, endpoint, groups, metricKey, basis, id }) => {
   let ctx = null;
   afterEach(() => {

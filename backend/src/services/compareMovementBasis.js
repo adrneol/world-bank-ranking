@@ -4,7 +4,7 @@ import { COMPARE_BASIS_LEGS, calculateCompareBasis } from '../domain/compareBasi
 import { annualCompareMatchesEndpoints } from '../domain/compareAnalysis.js';
 import { EXTERNAL_BASIS_INFO, rankExternalDesc } from '../domain/externalMovement.js';
 import { CAPITAL_BASIS_INFO, rankCapitalDesc } from '../domain/capitalMovement.js';
-import { computeTransform, TRANSFORMS } from '../domain/transforms.js';
+import { computeTransform, outputUnitFor, TRANSFORMS } from '../domain/transforms.js';
 import { describeMeasure } from '../domain/format.js';
 import { sourceAttribution } from './attribution.js';
 import { buildCompareUniverse, membershipHash } from '../domain/compareUniverse.js';
@@ -18,6 +18,7 @@ const ANALYSES_BY_BASIS = Object.freeze({
   ca_average_gdp: ['level'],
   ca_cumulative_share: ['level'],
   fdigdp_period_cumulative_share: ['level'],
+  res_period_change: ['percent_change'],
   res_import_coverage: ['level', 'absolute_change'],
   remit_cumulative_intensity: ['level'],
 });
@@ -330,8 +331,9 @@ export async function buildCompareMovementBasisResponse(db, {
       : rankFrame.ranked.find((row) => row.iso3 === entity.iso3)?.rank ?? null;
     const aRank = rankFor(entityA, aValue);
     const bRank = rankFor(entityB, bValue);
-    const aOut = { ...aValue, computable: aValue.available ?? aValue.computable, unit: operation === 'level' ? info.unit : operationMetric.unit, rank: aRank === null ? null : { position: aRank, denominator: rankFrame.total, direction: 'DESC', attribution: 'APPLICATION_DERIVED', methodology: 'Movement competition ranking over countries with complete selected-basis observations.' } };
-    const bOut = { ...bValue, computable: bValue.available ?? bValue.computable, unit: operation === 'level' ? info.unit : operationMetric.unit, rank: bRank === null ? null : { position: bRank, denominator: rankFrame.total, direction: 'DESC', attribution: 'APPLICATION_DERIVED', methodology: 'Movement competition ranking over countries with complete selected-basis observations.' } };
+    const resultUnit = operation === 'level' ? info.unit : outputUnitFor(operationMetric, operationCode);
+    const aOut = { ...aValue, computable: aValue.available ?? aValue.computable, unit: resultUnit, rank: aRank === null ? null : { position: aRank, denominator: rankFrame.total, direction: 'DESC', attribution: 'APPLICATION_DERIVED', methodology: 'Movement competition ranking over countries with complete selected-basis observations.' } };
+    const bOut = { ...bValue, computable: bValue.available ?? bValue.computable, unit: resultUnit, rank: bRank === null ? null : { position: bRank, denominator: rankFrame.total, direction: 'DESC', attribution: 'APPLICATION_DERIVED', methodology: 'Movement competition ranking over countries with complete selected-basis observations.' } };
     const comparisonBlocked = blockedCapability || (mode === 'like_for_like' && (entityA.kind === ENTITY_KINDS.OFFICIAL_AGGREGATE || entityB.kind === ENTITY_KINDS.OFFICIAL_AGGREGATE));
     const gapUnit = operation === 'level' ? info.gapUnit : operation === 'absolute_change' ? info.gapUnit : 'percentage points';
     const gapValue = aOut.computable && bOut.computable && !comparisonBlocked ? aOut.value - bOut.value : null;

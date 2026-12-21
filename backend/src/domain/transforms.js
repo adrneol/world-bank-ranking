@@ -182,6 +182,10 @@ export function outputUnitFor(metric, transform) {
       return 'percentage points';
     case TRANSFORMS.INDEX_POINT_CHANGE:
       return 'index points';
+    case TRANSFORMS.ABSOLUTE_CHANGE:
+      if (metric?.observationType === 'RATE' || metric?.observationType === 'RATIO') return 'percentage points';
+      if (metric?.observationType === 'INDEX') return 'index points';
+      return metric?.unitLong ?? metric?.unit ?? null;
     default:
       return metric?.unitLong ?? metric?.unit ?? null;
   }

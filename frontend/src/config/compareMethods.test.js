@@ -40,4 +40,16 @@ describe('Compare method request mapping', () => {
     expect(options.some(item=>item.value==='compare:absolute_change')).toBe(true);
     expect(options.every(item=>!item.disabled)).toBe(true);
   });
+
+  it('offers the corrected reserve percentage basis alongside independent absolute change and CAGR', () => {
+    expect(hydrateRegistry({production:[{
+      key:'reserves_ex_gold',subject:'external',label:'Reserves',observationType:'LEVEL',rankingDirection:'DESC',
+      validChangeTypes:['ABSOLUTE','PERCENT','YOY','CAGR'],aggregation:'SUM',comparisonCapability:['COUNTRY','OFFICIAL_AGGREGATE','CUSTOM_GROUP'],
+      periodAggregation:[],
+    }]})).toBe(true);
+    const options=compareMethodOptions('reserves_ex_gold',{kind:'country',iso3:'IND'},{kind:'country',iso3:'USA'},2004,2014);
+    expect(options.find(item=>item.value==='res_period_change')).toMatchObject({operation:'percent_change',requestBasis:'res_period_change'});
+    expect(options.find(item=>item.value==='compare:absolute_change')).toMatchObject({operation:'absolute_change',requestBasis:'reserves_ex_gold'});
+    expect(options.find(item=>item.value==='compare:cagr')).toMatchObject({operation:'cagr',requestBasis:'reserves_ex_gold'});
+  });
 });

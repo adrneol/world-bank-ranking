@@ -618,6 +618,43 @@ describe('compare UI: observed and like-for-like', () => {
     expect(view.container.textContent).not.toContain('52,000,000,000');
   });
 
+  it('discloses a mathematically eligible rank cohort separately from raw-complete group membership', async () => {
+    const data = payload({mode:'like_for_like'});
+    data.universe.ranking = { eligible:['IND','CHN'], eligibleCount:2, reference:[], referenceCount:0,
+      excluded:[{iso3:'USA',intervals:['AB']}] };
+    const stub = stubFetch([['/api/entities',{entities:[]}],['/api/compare',data]]);
+    const view = renderCompare({groupMode:'like_for_like'});
+    ctx = {stub,cleanup:view.cleanup};
+    await flushReact(act);
+    expect(view.container.textContent).toContain('3complete at every required year');
+    expect(view.container.textContent).toContain('2 economies have calculable ranking results in every selected interval');
+    expect(view.container.textContent).toContain('USA — formula unavailable in AB');
+  });
+
+  it('shows individual FX absolute results and the incompatibility explanation without a shared comparison chart', async () => {
+    const fx = { key:'fx_official',subject:'exchange',label:'Official FX rate',observationType:'QUOTED_RATE',rankingDirection:'NEUTRAL',
+      validChangeTypes:['ABSOLUTE','PERCENT','YOY'],quotation:{convention:'LCU_PER_USD'},aggregation:'OFFICIAL_ONLY',comparisonCapability:['COUNTRY'],unit:'LCU per US$',unitLong:'local currency units per US$ (period average)',displayDecimals:2 };
+    hydrateRegistry({production:[fx]});
+    const data = payload({mode:'observed'});
+    data.metric=fx;
+    data.entities.b={kind:'country',iso3:'USA',name:'United States'};
+    data.results.b.kind='country';
+    data.capability={allowed:false,reason:'INCOMPATIBLE_QUOTATION',detail:'Distinct local currency denominations are not comparable.'};
+    const interval={...data.results.comparison.intervalResults[0],unit:fx.unitLong,gapUnit:fx.unitLong,
+      observations:{a:[{year:2004,value:83.6,unit:fx.unitLong,available:true,complete:true},{year:2005,value:85,unit:fx.unitLong,available:true,complete:true}],
+        b:[{year:2004,value:0.92,unit:fx.unitLong,available:true,complete:true},{year:2005,value:0.88,unit:fx.unitLong,available:true,complete:true}]},
+      a:{computable:true,value:1.4,unit:fx.unitLong},b:{computable:true,value:-0.04,unit:fx.unitLong},
+      annual:null,available:false,gap:{value:null,reason:'INCOMPATIBLE_QUOTATION',unit:fx.unitLong}};
+    data.results.comparison={...data.results.comparison,intervalResults:[interval],available:false,reason:'INCOMPATIBLE_QUOTATION',gap:interval.gap};
+    const stub=stubFetch([['/api/entities',{entities:[]}],['/api/compare',data]]);
+    const view=renderCompare({entityB:'country:USA',labelB:'',analysis:'exchange',metricKey:'fx_official'});
+    ctx={stub,cleanup:view.cleanup};
+    await flushReact(act);
+    expect(view.container.textContent).toContain('Distinct local currency denominations are not comparable.');
+    expect(view.container.textContent).toContain('1.40 local currency units per US$ (period average)');
+    expect(view.container.textContent).not.toContain('Absolute change by interval');
+  });
+
   it('names a missing country, ISO3, year and selected source while keeping independent results visible', async () => {
     const res = payload({ mode: 'observed', partial: false });
     res.years = { a: 2004, b: 2005, c: 2006 };

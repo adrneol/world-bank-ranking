@@ -275,6 +275,9 @@ test('Phase 3.12: provenance and units on every result', () => {
   assert.equal(bad.provenance.metricKey, 'nominal_current');
   assert.deepEqual(bad.provenance.inputs, { a: 0, b: 5 });
   assert.equal(outputUnitFor(GDP, 'ABSOLUTE'), 'current US$');
+  assert.equal(outputUnitFor(CPI, 'ABSOLUTE'), 'percentage points');
+  assert.equal(outputUnitFor(METRICS.fdi_inflows_pct_gdp, 'ABSOLUTE'), 'percentage points');
+  assert.equal(outputUnitFor(METRICS.inflation_cpi_index, 'ABSOLUTE'), 'index points');
   assert.equal(outputUnitFor(FX, 'ABSOLUTE'), 'local currency units per US$ (period average)');
 });
 

@@ -164,6 +164,8 @@ export function compareBasesForMetric(metric, existingBases = []) {
   const declared = Array.isArray(metric.validChangeTypes) ? metric.validChangeTypes : [];
   const period = Array.isArray(metric.periodAggregation) ? metric.periodAggregation : [];
   const index = metric.observationType === 'INDEX';
+  const quotedRate = metric.observationType === 'QUOTED_RATE';
+  const rate = metric.observationType === 'RATE' || metric.observationType === 'RATIO';
   const direction = metric.observationType === 'QUOTED_RATE' ? 'DESC' : metric.rankingDirection ?? 'DESC';
   const rankWording = 'Compare ranks eligible countries by this interval result. Groups and official aggregates have no country rank.';
   const hasCagrBasis = (existingBases ?? []).some((b) => String(b?.id ?? '').includes('cagr'));
@@ -171,15 +173,15 @@ export function compareBasesForMetric(metric, existingBases = []) {
   if (declared.includes('ABSOLUTE')) {
     bases.push({
       id: 'absolute_change', label: 'Absolute change',
-      description: 'Endpoint difference in the metric’s own unit (Compare).',
-      formula: 'value(E) - value(S)', unit: metric.unitLong ?? metric.unit,
-      rankable: !index && direction !== 'NEUTRAL', rankDirection: direction, rankWording, requiresSequence: false,
-      distinct: metric.observationType === 'RATE' || metric.observationType === 'RATIO'
-        ? 'The numerical difference is a percentage-point change. The dedicated percentage-point operation explicitly labels that unit.'
-        : index ? 'The numerical difference is an index-point change. The dedicated index-point operation explicitly labels that unit.'
+      description: 'Endpoint difference in the appropriate difference unit (Compare).',
+      formula: 'value(E) - value(S)', unit: rate ? 'percentage points' : index ? 'index points' : metric.unitLong ?? metric.unit,
+      rankable: !index && !quotedRate && direction !== 'NEUTRAL', rankDirection: quotedRate ? null : direction, rankWording, requiresSequence: false,
+      distinct: rate
+        ? 'The difference is expressed in percentage points, as in the separately available percentage-point operation.'
+        : index ? 'The difference is expressed in index points, as in the separately available index-point operation.'
           : 'Keeps the source measure’s unit. Larger-scale observations can produce larger absolute differences.',
-      caveats: metric.observationType === 'QUOTED_RATE'
-        ? ['A within-country absolute FX change uses that country’s own currency units. The current cross-country absolute FX gap and rank compare unlike currencies and should not be interpreted as meaningful economic comparisons.']
+      caveats: quotedRate
+        ? ['Absolute FX changes remain available for each economy in its local currency units. A gap is unavailable between distinct economies because the stored observations do not establish a common denomination. These changes have no cross-economy rank or shared plot.']
         : index ? ['Country CPI indexes have their own reference baskets. An absolute index-point difference does not establish a common price level.'] : [],
     });
   }

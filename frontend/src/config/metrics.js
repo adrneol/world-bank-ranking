@@ -870,7 +870,7 @@ const MOVEMENT_BASIS_COMPARE_OPERATION = Object.freeze({
   fx_annual_change: 'percent_change',
   fx_period_change: 'percent_change',
   res_annual_stock: 'level',
-  res_period_change: 'absolute_change',
+  res_period_change: 'percent_change',
   res_import_coverage: 'level',
   ca_annual_gdp: 'level',
   ca_average_gdp: 'level',

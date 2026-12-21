@@ -36,6 +36,8 @@ describe('economic chart policies', () => {
     expect(formatAnnualReadout(1_230, 'constant 2015 US$ per person')).toBe('$1.23K/person');
     expect(formatAnnualReadout(-6.18347213, 'annual %')).toBe('-6.18%');
     expect(formatAnnualReadout(0, 'annual %')).toBe('0.00%');
+    expect(formatAnnualReadout(-3, 'percentage points')).toBe('-3.00 percentage points');
+    expect(formatAnnualReadout(12.5, 'index points')).toBe('12.50 index points');
     expect(formatAnnualReadout(null, 'annual %')).toBe('Missing');
     expect(formatAnnualReadout(1_440_000_000, 'people')).toBe('1.44B people');
     expect(formatAnnualReadout(25_000_000, 'people')).toBe('25.00M people');

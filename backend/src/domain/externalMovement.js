@@ -22,6 +22,8 @@
  * Shared GDP/Prices/Trade/Capital/FX/generic engines NEVER modified here.
  */
 
+import { percentChange } from './transforms.js';
+
 export const EXTERNAL_METRIC_KEYS = Object.freeze(['current_account', 'reserves_ex_gold', 'remittances_received']);
 
 /** GDP denominator (nominal current-US$) for CA/GDP and intensity legs. */
@@ -228,7 +230,8 @@ export function reserveStockChange(startValue, endValue) {
     return { computable: false, value: null, reason: 'non_finite_value' };
   }
   if (startValue <= 0) return { computable: false, value: null, reason: 'non_positive_base' };
-  return { computable: true, value: (endValue / startValue - 1) * 100, reason: null };
+  const { computable, value, reason } = percentChange({ a: startValue, b: endValue });
+  return { computable, value, reason };
 }
 
 /** Import coverage months = reserves/imports*12 (imports must be positive). */

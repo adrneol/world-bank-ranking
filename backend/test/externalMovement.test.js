@@ -110,6 +110,9 @@ test('Reserve change oracle: 100→150 = +50%; 500→400 = −20% (spec)', () =>
   assert.ok(Math.abs(reserveStockChange(100, 150).value - 50) < 1e-9);
   assert.ok(Math.abs(reserveStockChange(500, 400).value - -20) < 1e-9);
   assert.equal(reserveStockChange(0, 150).reason, 'non_positive_base');
+  assert.deepEqual(reserveStockChange(100, 0), { computable: true, value: -100, reason: null });
+  assert.deepEqual(reserveStockChange(100, -5), { computable: false, value: null, reason: 'sign_change_across_endpoints' });
+  assert.equal(reserveStockChange(-100, 20).reason, 'non_positive_base');
 });
 
 test('Coverage oracle: 60/120*12 = 6 months; 100/600*12 = 2 (spec)', () => {

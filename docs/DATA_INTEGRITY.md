@@ -12,7 +12,7 @@ How the application protects numerical correctness from World Bank response to r
 
 ## Read-path integrity
 
-Calculations read stored unrounded REAL values in bounded, parameterized queries (single-snapshot reads where cross-table consistency matters); `value_raw` is audit evidence only. Missing ≠ zero ≠ unavailable is preserved end-to-end: transforms return explicit reason codes (`missing_base_value`, `zero_base_for_percent_change`, `sign_change_across_endpoints`, `incomplete_period`, …) which the UI surfaces instead of blanks or fabricated numbers. Ranking denominators count only eligible economies with valid observations; compare/group results disclose partial coverage and block dependents rather than silently shrinking populations.
+Calculations read stored unrounded REAL values in bounded, parameterized queries (single-snapshot reads where cross-table consistency matters); `value_raw` is audit evidence only. Missing ≠ zero ≠ unavailable is preserved end-to-end: transforms return explicit reason codes (`missing_base_value`, `zero_base_for_percent_change`, `sign_change_across_endpoints`, `incomplete_period`, …) which the UI surfaces instead of blanks or fabricated numbers. Compare like-for-like transformed rankings freeze the mathematically valid country cohort across their intervals while preserving raw-complete member coverage for groups. Reserve-growth Movement uses the same calculable-interval requirement and explains sign-domain failures separately from missing observations. Negative reserve observations remain stored and inspectable. Compare/group results disclose partial coverage and block dependent calculations.
 
 ## Verification tooling
 

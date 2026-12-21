@@ -250,7 +250,7 @@ function ExternalGlance({ data, focusName }) {
               <h3>{keyOf(s)}</h3>
               <p className="card-unit">{basisLabel}</p>
               <p className="card-rank">n/a</p>
-              <p className="card-unit">Missing required World Bank observations for {focusName}.</p>
+              <p className="card-unit">{focusUnavailableText(s, focusName)}</p>
             </div>
           );
         }
@@ -300,6 +300,15 @@ function statBox(label, value, valueClass, key) {
   );
 }
 
+function focusUnavailableText(section, focusName) {
+  const messages = {
+    sign_change_across_endpoints: 'a required reserve-stock interval has a negative ending value',
+    non_positive_base: 'a required reserve-stock interval has a non-positive starting value',
+    non_finite_value: 'a required reserve-stock calculation is not finite',
+  };
+  return `Analysis unavailable for ${focusName}: ${messages[section?.focusUnavailableReason] ?? 'missing required World Bank observations'}.`;
+}
+
 function sectionFacts(section, focusName, heading, groupLabel) {
   const f = section?.focus;
   const req = requiredLine(section);
@@ -310,7 +319,7 @@ function sectionFacts(section, focusName, heading, groupLabel) {
         <h4 className="facts-group-title">{heading}</h4>
         {statBox(`${possessive(focusName)} ${lowerFirst(section?.basis?.label ?? 'value')}`, 'n/a', 'card-rank', 'value')}
         {statBox('Eligible economies', `${section?.eligibleCount ?? 0}`, 'card-rank', 'universe')}
-        <p className="card-unit">Analysis unavailable for {focusName}: missing required World Bank observations.</p>
+        <p className="card-unit">{focusUnavailableText(section, focusName)}</p>
         {req ? <p className="card-unit">{req}</p> : null}
       </div>
     );

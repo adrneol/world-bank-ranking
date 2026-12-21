@@ -328,9 +328,9 @@ export const BASIS_GUIDE = Object.freeze({
   res_period_change: Object.freeze({
     how: 'Endpoint percentage change of the reserve stock. A change in level, not accumulation.',
     period: 'Endpoints S and E only.',
-    eligibility: 'Both endpoints finite and the starting reserve stock strictly positive.',
+    eligibility: 'Both endpoints finite, starting reserve stock strictly positive and ending stock non-negative. A zero ending stock gives −100%; a negative ending stock makes growth unavailable.',
     distinct: 'Level movement vs stock size vs import-normalized coverage.',
-    caveats: Object.freeze(['USD valuation and exchange-rate effects apply. This is a change in stock value.', 'The Movement calculation currently permits a finite negative ending stock. A sign-crossing percentage should not be interpreted as ordinary reserve growth.', 'Movement uses the percentage formula above. The current Compare picker maps this basis to an absolute US-dollar difference, so its result has a different meaning.']),
+    caveats: Object.freeze(['USD valuation and exchange-rate effects apply. This is a change in stock value.', 'Movement and Compare both use the percentage formula. Compare also offers separate Absolute change in current US dollars and CAGR. Signed source observations remain available for inspection.']),
   }),
   res_import_coverage: Object.freeze({
     how: 'Reserves divided by annual imports, ×12: months of import coverage from ex-gold reserves.',
@@ -423,7 +423,7 @@ export const BASIS_GUIDE = Object.freeze({
     how: 'Subtracts the selected start observation from the selected end observation, value(E) − value(S). Equal endpoints yield a genuine zero.',
     period: 'A is the start and C is the end (B is the end in a two-year request without C). When A < B < C, Compare reports A→B, B→C and A→C. Each difference uses only its own endpoints S and E.',
     eligibility: 'Both endpoints valid and finite. Offered only where the registry declares ABSOLUTE change.',
-    distinct: 'Keeps the metric’s declared unit. Differences of rates are economically percentage-point changes and index differences are index points. Use the dedicated operations for explicitly labeled units.',
+    distinct: 'Expresses monetary differences in the applicable currency, rate differences in percentage points and index differences in index points. Dedicated percentage-point and index-point operations remain available where declared.',
     caveats: Object.freeze(['Absolute change is scale-sensitive.']),
   }),
   pp_change: Object.freeze({

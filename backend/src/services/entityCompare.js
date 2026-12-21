@@ -42,6 +42,7 @@ import {
   crossRate,
   groupRatioFromSums,
   groupSum,
+  outputUnitFor,
   periodSum,
   periodAverage,
   periodSumPercentChange,
@@ -65,6 +66,7 @@ import {
   buildCompareUniverse,
   buildEntityCoverage,
   buildPointCoverage,
+  membershipHash,
 } from '../domain/compareUniverse.js';
 import { sourceAttribution } from './attribution.js';
 import {
@@ -422,7 +424,7 @@ export function buildGroupRatioSeries(entity, numRowsByYear, denRowsByYear, year
     if ([obsA, obsB, lflA, lflB].every((v) => typeof v === 'number' && Number.isFinite(v))) {
       membershipEffect = {
         absolute: obsB - obsA - (lflB - lflA),
-        unit: metric.unitLong ?? metric.unit ?? null,
+        unit: outputUnitFor(metric, TRANSFORMS.ABSOLUTE_CHANGE),
         note: 'Observed ratio change minus like-for-like ratio change: the coverage/membership contribution. Within-member change is the like-for-like component.',
       };
     }
@@ -625,7 +627,8 @@ async function buildCompareSnapshot(db, cacheOwner, options) {
 
   const capability = canCompare({ entityA, entityB, metric: planMetric, operation });
   const capabilityMismatch = comparisonCapabilityMismatch(metric, entityA, entityB);
-  if (!capability.allowed && !capabilityMismatch) {
+  const quotationMismatch = capability.reason === ENTITY_ERROR_CODES.INCOMPATIBLE_QUOTATION;
+  if (!capability.allowed && !capabilityMismatch && !quotationMismatch) {
     throw entityError(capability.reason, `Comparison not supported for this entity/metric/operation combination (${capability.reason}).`);
   }
   // A capability mismatch is NOT a request refusal: the entity stays
@@ -641,7 +644,11 @@ async function buildCompareSnapshot(db, cacheOwner, options) {
           `${capabilityMismatch.token === 'OFFICIAL_AGGREGATE' ? 'an official aggregate' : capabilityMismatch.token === 'CUSTOM_GROUP' ? 'a custom group' : 'a country'}.`,
         token: capabilityMismatch.token,
       }
-    : null;
+    : quotationMismatch ? {
+        allowed: false,
+        reason: capability.reason,
+        detail: 'Absolute exchange-rate changes use each economy’s own local currency units. A shared denomination cannot be verified for distinct economies, so only the individual changes are available.',
+      } : null;
 
   const movementBasisResponse = await buildCompareMovementBasisResponse(db, {
     cacheOwner,
@@ -749,7 +756,7 @@ async function buildCompareSnapshot(db, cacheOwner, options) {
       if (frame) levelRankingsByYear[year] = frame;
     }
   }
-  const movementRankingsByInterval = {};
+  const movementRowsByInterval = new Map();
   if (['movement_period_total', 'movement_period_average', 'movement_inflation_cumulative'].includes(operation)) {
     for (const interval of plan.intervals) {
       const years = interval.years ?? [];
@@ -771,16 +778,18 @@ async function buildCompareSnapshot(db, cacheOwner, options) {
         const result = computeMovementPeriodValue(metric, operation, byYear, years);
         if (result?.computable && Number.isFinite(result.value)) rows.push({ iso3, value: result.value });
       }
-      const frame = rankMovementPeriod(metric, rows);
-      if (frame) movementRankingsByInterval[interval.id] = frame;
+      movementRowsByInterval.set(interval.id, rows);
     }
   }
+  const movementRankingsByInterval = rankCompareIntervals(metric, universe, groupMode, movementRowsByInterval);
 
   // Movement endpoint-change and CAGR bases rank the transformed statistic,
   // not the raw endpoint level. Invalid pairs are excluded from the real
-  // denominator, and like-for-like uses the already frozen common universe.
-  const transformedRankingsByInterval = {};
-  if (['absolute_change', 'percent_change', 'pp_change', 'index_point_change', 'cagr'].includes(operation)) {
+  // denominator. Like-for-like country rankings intersect the mathematically
+  // computable interval sets, independently of the raw group coverage.
+  const transformedRowsByInterval = new Map();
+  const quotedAbsolute = operation === 'absolute_change' && metric.observationType === 'QUOTED_RATE';
+  if (!quotedAbsolute && ['absolute_change', 'percent_change', 'pp_change', 'index_point_change', 'cagr'].includes(operation)) {
     const code = operation === 'absolute_change' ? TRANSFORMS.ABSOLUTE_CHANGE
       : operation === 'percent_change' ? TRANSFORMS.PERCENT_CHANGE
         : operation === 'pp_change' ? TRANSFORMS.PERCENTAGE_POINT_CHANGE
@@ -798,10 +807,10 @@ async function buildCompareSnapshot(db, cacheOwner, options) {
         const transformed = computeTransform(metric, code, inputs);
         if (transformed.computable && Number.isFinite(transformed.value)) rows.push({ iso3, value: transformed.value });
       }
-      const frame = rankMovementPeriod(metric, rows);
-      if (frame) transformedRankingsByInterval[interval.id] = frame;
+      transformedRowsByInterval.set(interval.id, rows);
     }
   }
+  const transformedRankingsByInterval = rankCompareIntervals(metric, universe, groupMode, transformedRowsByInterval);
 
   // ---- weighted-ratio legs ------------------------------------------------
   let denMetric = null;
@@ -1110,6 +1119,39 @@ function computeMovementPeriodValue(metric, operation, valuesByYear, years) {
       : externalPeriodAverage(valuesByYear, years);
   }
   return null;
+}
+
+/** Freeze the mathematically eligible ranking cohort without changing raw membership. */
+function rankCompareIntervals(metric, universe, mode, rowsByInterval) {
+  const frames = {};
+  if (!rowsByInterval.size) return frames;
+  const likeForLike = mode === 'like_for_like';
+  const eligibleByInterval = likeForLike
+    ? new Map([...rowsByInterval].map(([id, rows]) => [id, new Set(rows.map(row => row.iso3))]))
+    : new Map();
+  const common = likeForLike
+    ? universe.complete.filter(iso3 => [...eligibleByInterval.values()].every(eligible => eligible.has(iso3)))
+    : [];
+  const commonSet = new Set(common);
+  for (const [id, rows] of rowsByInterval) {
+    const frame = rankMovementPeriod(metric, likeForLike ? rows.filter(row => commonSet.has(row.iso3)) : rows);
+    if (frame) frames[id] = frame;
+  }
+  if (likeForLike && Object.keys(frames).length) {
+    const reference = universe.included.filter(iso3 => commonSet.has(iso3));
+    universe.ranking = {
+      eligible: common,
+      eligibleCount: common.length,
+      reference,
+      referenceCount: reference.length,
+      membershipHash: membershipHash(common),
+      excluded: universe.complete.filter(iso3 => !commonSet.has(iso3)).map(iso3 => ({
+        iso3,
+        intervals: [...eligibleByInterval].filter(([, eligible]) => !eligible.has(iso3)).map(([id]) => id),
+      })),
+    };
+  }
+  return frames;
 }
 
 /** Movement family ranking applied to the selected period-basis result. */
@@ -2016,7 +2058,8 @@ function applyOperation({ entityA, entityB, results, modeValuesBySlot, metric, p
   return {
     available,
     reason: available ? null : gap.reason,
-    detail: available ? null : 'The change comparison is not publishable under the selected methodology.',
+    detail: available ? null : hardBlock === ENTITY_ERROR_CODES.INCOMPATIBLE_QUOTATION
+      ? capabilityBlock.detail : 'The change comparison is not publishable under the selected methodology.',
     scope: available ? 'none' : 'comparison',
     a: changeAOut,
     b: changeBOut,
