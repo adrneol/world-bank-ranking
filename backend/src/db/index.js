@@ -185,6 +185,53 @@ export async function initDatabase(handle, { localFile = false } = {}) {
 }
 
 /**
+ * Bounded remote transport (Update 012, F01). The installed @libsql/client
+ * HTTP client accepts a custom `fetch` (expandConfig passes config.fetch
+ * into HttpClient/hrana), so every Turso request can carry a real abort
+ * signal: expiry aborts the underlying HTTP request itself — this is
+ * cancellation, not a Promise.race abandoning a still-running operation.
+ * Two budgets apply, whichever fires first:
+ *   - a generous per-request cap (120 s) so no serving/refresh HTTP request
+ *     can hang forever (legitimate publish batches are far below this);
+ *   - while a boot/recovery deadline is armed via setRemoteRequestDeadline,
+ *     the remaining overall budget, so the whole pre-readiness sequence is
+ *     bounded end-to-end (nested retries included: a retry issued after
+ *     expiry aborts immediately instead of buying a fresh full timeout).
+ * Aborted requests reject with a transport-class error the existing driver
+ * retry/degraded machinery already understands; nothing is left running to
+ * mutate readiness or handle selection later. Local file clients ignore
+ * `fetch` entirely, so SQLite paths are untouched.
+ */
+const REMOTE_REQUEST_TIMEOUT_MS = 120000;
+let remoteRequestDeadlineAt = 0;
+export function setRemoteRequestDeadline(timeoutMs) {
+  remoteRequestDeadlineAt = timeoutMs && Number.isFinite(timeoutMs) && timeoutMs > 0
+    ? Date.now() + timeoutMs
+    : 0;
+}
+export function clearRemoteRequestDeadline() {
+  remoteRequestDeadlineAt = 0;
+}
+function boundedTursoFetch(input, init = {}) {
+  let timeoutMs = REMOTE_REQUEST_TIMEOUT_MS;
+  if (remoteRequestDeadlineAt) {
+    timeoutMs = Math.min(timeoutMs, Math.max(1, remoteRequestDeadlineAt - Date.now()));
+  }
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const signal = init?.signal
+    ? (typeof AbortSignal.any === 'function' ? AbortSignal.any([init.signal, timeoutSignal]) : init.signal)
+    : timeoutSignal;
+  return fetch(input, { ...init, signal });
+}
+function createTursoClient() {
+  return createClient({
+    url: config.tursoDatabaseUrl,
+    authToken: config.tursoAuthToken || undefined,
+    fetch: boundedTursoFetch,
+  });
+}
+
+/**
  * Open (once) and return the shared database handle. Synchronous:
  * construction performs no I/O — call `initDatabase()` before serving.
  */
@@ -195,7 +242,7 @@ export function getDb() {
     if (config.tursoDatabaseUrl === '') {
       throw new Error('DB_MODE=turso but TURSO_DATABASE_URL is not set.');
     }
-    db = createClient({ url: config.tursoDatabaseUrl, authToken: config.tursoAuthToken || undefined });
+    db = createTursoClient();
     dbDescriptor = { mode: 'turso' };
     return db;
   }
@@ -235,7 +282,7 @@ export function createPrimaryHandle() {
 /** The configured Turso store can be maintained even when SQLite serves. */
 export function createConfiguredTursoHandle() {
   if (!config.tursoDatabaseUrl) throw new Error('Turso synchronization requires a configured database.');
-  return createClient({ url: config.tursoDatabaseUrl, authToken: config.tursoAuthToken || undefined });
+  return createTursoClient();
 }
 
 /** An operator-declared production disk must exist, contain the resolved

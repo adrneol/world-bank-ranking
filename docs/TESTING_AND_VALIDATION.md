@@ -24,6 +24,7 @@ Browser checks (repo root, Playwright + Chromium installed):
 - **Numerical validation:** expectations are recomputed from raw fixture observations (e.g. `refinementSnapshotAudit.mjs` reconciles ratios/peers independently); golden-fixture style assertions pin formulas, denominators and tie-breaks.
 - **Analytical corrections** — Compare fixtures test mathematically common ranking membership separately from raw group coverage, reserve-stock basis mapping and sign-domain guards, unavailable cross-currency absolute gaps and ranks, and the units of rate/index differences through the API and frontend.
 - **Hosted SQLite configurations** — `backend/test/ephemeralSqlite.test.js` exercises production-mode storage eligibility, boot with a fresh primary and missing temporary peer, fallback validation, recovery and simulated filesystem loss using disposable files and a fixture source.
+- **Startup bounds and recovery (Update 012)** — `backend/test/bootBoundedInit.test.js` spawns real server processes against blackholed/refused/healthy primaries (bounded degraded boot, healthy boot, deferred ephemeral peer creation, `DB_INIT_TIMEOUT_MS` validation); `backend/test/degradedRecovery.test.js` covers degraded re-probe promotion/cooldown and lock-lease status fields; frontend `readRecovery` startup-policy tests cover the 150 s bootstrap window, its bound, and immediate permanent-error failure.
 
 ## Interpreting results honestly
 

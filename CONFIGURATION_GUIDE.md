@@ -15,6 +15,7 @@ This is the authoritative environment-variable reference for the World Bank Econ
 | `TURSO_AUTH_TOKEN` | Turso authentication token | *(blank)* | *(blank)* | Only for Turso | **Yes — secret** | Restart |
 | `ALLOW_LOCAL_DB_FALLBACK` | Permit serving from local SQLite when the Turso primary is unavailable | `true` | `true` | No | No | Restart |
 | `ALLOW_EPHEMERAL_SQLITE_FALLBACK` | Permit maintenance of temporary SQLite in production when Turso is the configured primary and no persistent directory is declared. Serving still requires `ALLOW_LOCAL_DB_FALLBACK` | `false` | `false` | No | No | Restart |
+| `DB_INIT_TIMEOUT_MS` | Overall deadline (ms) for the pre-readiness Turso initialization sequence at boot and for degraded-mode re-probes. Remote requests abort at the fetch layer when the budget expires; healthy inits take seconds. Must be > 0 (invalid values fail startup) | `30000` | `30000` | No | No | Restart |
 | `SQLITE_PERSISTENT_DIRECTORY` | Absolute hosted persistent-disk mount. `DATABASE_FILE` must be inside a writable declared directory. Confirm the volume is actually mounted | *(blank)* | *(blank)* | For persistent hosted SQLite | No | Restart |
 
 Invalid `DB_MODE` values fail startup. Serving mode is independent of freshness. All configured, eligible and reachable stores are maintained on refresh regardless of which one serves reads. See [Database and Refresh](docs/DATABASE_AND_REFRESH.md).

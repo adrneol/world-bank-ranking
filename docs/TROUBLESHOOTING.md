@@ -6,6 +6,10 @@ Symptom → likely causes → safe diagnostics → recovery. Prefer read-only ch
 
 - **Symptoms:** immediate exit with env/DB errors. **Causes:** invalid boolean/integer env; non-canonical `WORLD_BANK_*_INDICATOR`; `DB_MODE=turso` without URL/token; production without `REFRESH_ADMIN_TOKEN`/`CORS_ORIGINS`; hosted SQLite outside declared persistent directory. **Diagnostics:** read the startup error verbatim; check `.env` against [Configuration Guide](../CONFIGURATION_GUIDE.md) (values never printed in tickets). **Fix:** correct config, restart. Escalate if the error persists with a known-good template config.
 
+## Hosted site stuck connecting / Retry after inactivity
+
+- **Expected wake:** free instances spin down after ~15 min idle and take ~1 min to wake; the frontend now tolerates this for up to 150 s automatically. **If it persists past ~3 min:** follow the startup incident procedure in [Operations Guide](OPERATIONS_GUIDE.md#hosted-startup-incident-procedure-update-012) — boot-log status line distinguishes wedged/degraded/ready, and no redeploy is needed for degraded recovery (automatic re-probes log `Database recovery: primary reachable`). A lock held from an interrupted refresh appears in Status with age/remaining lease and only delays refresh, never serving.
+
 ## Frontend cannot reach backend / empty pickers
 
 - **Causes:** backend down or wrong port; Vite proxy target (3001) mismatch; stale `frontend/.env` production URL in dev (tracked `.env.development` should override — check it wasn’t deleted/edited); trusted-ingress rejection (below). **Diagnostics:** `GET http://localhost:3001/api/health`; browser Network tab for `/api/years` status. **Fix:** start backend on 3001; reload.

@@ -1559,6 +1559,12 @@ export const config = Object.freeze({
   // warning) instead of failing. Never masks an outage with an empty
   // database, and never triggers a full seed merely because local is empty.
   allowLocalDbFallback: bool('ALLOW_LOCAL_DB_FALLBACK', true),
+  // Overall deadline (ms) for the pre-readiness Turso initialization sequence
+  // at boot and for degraded-mode re-probes (Update 012, F01/F03). Every remote
+  // request issued while the deadline is armed-aborts at the earlier of this
+  // budget's remainder; healthy inits take seconds, so 30 s is headroom, not a
+  // target. Must be > 0 (positiveNumber throws otherwise — fail fast at boot).
+  dbInitTimeoutMs: positiveNumber('DB_INIT_TIMEOUT_MS', 30000),
   // Permit a temporary SQLite peer for a Turso-configured deployment.
   allowEphemeralSqliteFallback: bool('ALLOW_EPHEMERAL_SQLITE_FALLBACK', false),
   // Production disk declaration supplied by the host/operator. A relative

@@ -79,8 +79,8 @@ test('production eligibility matrix preserves defaults, declared disks and devel
   assert.match(boolean.stderr, /ALLOW_EPHEMERAL_SQLITE_FALLBACK must be a boolean/);
 });
 
-async function waitFor(check) {
-  const deadline = Date.now() + 60000;
+async function waitFor(check, timeoutMs = 60000) {
+  const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (await check()) return;
     await delay(1000);
@@ -139,12 +139,14 @@ test('cold boot, temporary peer reconstruction, failover, recovery and filesyste
     closeDb();
     stub.reset();
     backend = await startBackend();
+    // Update 012 (F06): peer discovery/rebuild is deferred from the boot path
+    // to the first 60 s maintenance tick, so allow tick + acquisition time.
     await waitFor(async () => {
       const opened = await openExistingLocalDb();
       if (!opened) return false;
       try { return (await getCacheStatus(opened.handle)).fresh && !(await refreshLockStatus(opened.handle)).locked; }
       finally { opened.handle.close(); }
-    });
+    }, 180000);
     await waitFor(async () => {
       const response = await fetch(backend.base + '/api/data-status?readOnly=1');
       if (!response.ok) return false;
@@ -249,7 +251,7 @@ test('cold boot, temporary peer reconstruction, failover, recovery and filesyste
       if (!response.ok) return false;
       const status = await response.json();
       return fs.existsSync(resetFile) && status.lastRefresh?.rowsUpserted === 0 && !status.inProgress && !status.lock?.locked;
-    });
+    }, 180000);
     await backend.stop(); backend = null;
     const rebuilt = spawnSync(process.execPath, ['src/scripts/verifyDatabases.js', '--compare'], {
       cwd, env: { ...env, DATABASE_FILE: resetFile }, encoding: 'utf8',

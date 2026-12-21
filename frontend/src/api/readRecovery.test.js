@@ -35,6 +35,39 @@ describe('bounded read recovery', () => {
     expect(stub.calls).toHaveLength(attempts);
   });
 
+  it('startup reads recover after prolonged transient failures without a manual retry (F02)', async () => {
+    vi.useFakeTimers();
+    let calls = 0;
+    stub = stubFetch([['/api/years', () => {
+      if (++calls > 3) return { ok: true, json: async () => ({ years: [2024, 2025] }) };
+      return errorResponse(503, 'DATA_SERVICE_STARTING', 'Starting');
+    }]]);
+    const result = api.years({ recover: true, startup: true, timeoutMs: 12000, passive: true });
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(await result).toEqual({ years: [2024, 2025] });
+    expect(calls).toBe(4);
+  });
+
+  it('startup reads stop at the bounded window instead of retrying forever', async () => {
+    vi.useFakeTimers();
+    stub = stubFetch([['/api/years', () => errorResponse(503, 'DATA_SERVICE_STARTING', 'Starting')]]);
+    const result = api.years({ recover: true, startup: true, timeoutMs: 12000, passive: true }).catch(error => error);
+    await vi.advanceTimersByTimeAsync(160000);
+    expect(await result).toMatchObject({ status: 503 });
+    const attempts = stub.calls.length;
+    expect(attempts).toBeGreaterThan(4);
+    expect(attempts).toBeLessThanOrEqual(12);
+  });
+
+  it('startup reads fail permanent errors immediately', async () => {
+    vi.useFakeTimers();
+    stub = stubFetch([['/api/years', () => errorResponse(500, 'INTERNAL_ERROR', 'Broken')]]);
+    const result = api.years({ recover: true, startup: true, passive: true }).catch(error => error);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(await result).toMatchObject({ status: 500 });
+    expect(stub.calls).toHaveLength(1);
+  });
+
   it('resumes offline reads on reconnect', async () => {
     vi.useFakeTimers();
     const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);

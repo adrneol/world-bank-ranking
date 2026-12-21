@@ -266,7 +266,7 @@ export default function App() {
 
     const runAttempt = () => {
       api
-        .years({ signal: controller.signal, timeoutMs: 12000, recover: true, passive: true })
+        .years({ signal: controller.signal, timeoutMs: 12000, recover: true, startup: true, passive: true })
         .then((result) => {
           if (!stillCurrent()) return;
           settle();
@@ -308,7 +308,7 @@ export default function App() {
     const controller = new AbortController();
     setCountriesState('loading');
     api
-      .countries({ includeAggregates: false }, { signal: controller.signal, recover: true, passive: true, timeoutMs: 12000 })
+      .countries({ includeAggregates: false }, { signal: controller.signal, recover: true, startup: true, passive: true, timeoutMs: 12000 })
       .then((result) => {
         if (cancelled) return;
         setCountriesData(result);
@@ -334,7 +334,7 @@ export default function App() {
     let cancelled = false;
     const controller = new AbortController();
     api
-      .indicators({ signal: controller.signal, recover: true, passive: true, timeoutMs: 12000 })
+      .indicators({ signal: controller.signal, recover: true, startup: true, passive: true, timeoutMs: 12000 })
       .then((result) => {
         if (cancelled) return;
         if (hydrateRegistry(result)) setRegistryVersion((v) => v + 1);

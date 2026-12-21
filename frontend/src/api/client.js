@@ -180,11 +180,13 @@ function callerAbortError(signal) {
  * semantics (own AbortError, fetch aborted only when no waiter remains).
  * The shared fetch resolves/rejects with the exact fetchOnce mapping.
  */
-function requestShared(url, { headers, signal, timeoutMs, recover = false }) {
+function requestShared(url, { headers, signal, timeoutMs, recover = false, startup = false }) {
   // Keyed by method + URL only: timeouts stay strictly per waiter (each
   // waiter owns its timer and message), so sharing across different
-  // timeoutMs values changes nothing observable.
-  const key = recover ? `RECOVER ${timeoutMs} ${url}` : `GET ${url}`;
+  // timeoutMs values changes nothing observable. The startup recovery
+  // policy (Update 012) is part of the identity: a bootstrap read inside
+  // its long window must never join — or be joined by — an ordinary read.
+  const key = recover ? `RECOVER${startup ? 'S' : ''} ${timeoutMs} ${url}` : `GET ${url}`;
   let entry = inflightGets.get(key);
   if (!entry) {
     const controller = new AbortController();
@@ -196,6 +198,7 @@ function requestShared(url, { headers, signal, timeoutMs, recover = false }) {
           return await recoverRead(
             () => requestShared(url, { headers, signal: controller.signal, timeoutMs }),
             controller.signal,
+            { startup },
           );
         }
         let response;
@@ -295,12 +298,12 @@ function requestShared(url, { headers, signal, timeoutMs, recover = false }) {
 }
 
 const get = (path, params, options) => {
-  const { recover, passive = true, signal, timeoutMs } = options ?? {};
+  const { recover, startup = false, passive = true, signal, timeoutMs } = options ?? {};
   const query = passive ? { ...params, readOnly: 1 } : params;
   if (!recover) return request(path, { params: query, signal, timeoutMs });
   if (signal?.aborted) return Promise.reject(callerAbortError(signal));
   return requestShared(buildUrl(path, query), {
-    headers: { Accept: 'application/json' }, signal, timeoutMs: timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS, recover: true,
+    headers: { Accept: 'application/json' }, signal, timeoutMs: timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS, recover: true, startup,
   });
 };
 

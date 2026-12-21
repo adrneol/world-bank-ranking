@@ -29,7 +29,16 @@ Edit `.env`, then restart the backend (values load at startup); frontend `VITE_*
 - **Temporary SQLite** — for the Render Free configuration, check actual availability and freshness per store. `db:verify` reports `persistentSqliteLocationVerified=false` for temporary storage even when healthy. A true value confirms the declared path checks. Verify the actual mounted disk separately by restart-and-check before relying on durability. See the [Deployment Guide](DEPLOYMENT_GUIDE.md#database-configurations).
 - **Stale SQLite only:** peer checks run on maintenance; if the serving store is fresh the peer is still checked. Force nothing — authorized `refresh:http` reconciles both.
 - **Vintage/generation mismatch:** expected transiently during dual publication. Judge by `--compare` content equality, not counters.
-- **Interrupted refresh (process killed):** lock recovery is recorded at boot/next acquire (`releaseStaleRefreshLock` path); the last committed dataset stays intact. Verify, then refresh if still stale.
+- **Interrupted refresh (process killed):** lock recovery is recorded at boot/next acquire; a remote lock younger than the 30-minute lease is respected (status shows its age/remaining lease) and refresh resumes after expiry — the last committed dataset stays intact and serving throughout. Degraded boots (primary unreachable, no fallback) now re-probe automatically on the maintenance cadence and log recovery; no restart is needed once the primary returns.
+
+## Hosted startup incident procedure (Update 012)
+
+Use when the live site shows a Retry/connecting state after inactivity. Do not redeploy first — the boot log distinguishes the causes:
+
+1. Note the wall-clock time of the first failed load and keep the page open; note whether it recovers by itself (expected within ~2–3 minutes on a free-instance wake: platform spin-up + bounded init + the frontend's 150 s startup window).
+2. Render dashboard → service → **Logs**: look for, in order, `listening on port` (liveness), `Turso database reachable …` or `Serving DEGRADED …`, `Database status: ready (initialization Nms)` / `degraded (… initialization Nms)`, `Recovered an abandoned refresh lock` or `Refresh lock held by an earlier run (age …, lease expires in …s)`, and `Cache is stale … automatic refresh started in the background`. Listening-without-status after ~35 s on the default budget means initialization timed out into degraded (check Turso-side health); a `degraded` status line means the primary was unreachable at boot — automatic re-probes then run every minute and log `Database recovery: primary reachable` when healed.
+3. Settings→Health Check: leave it as TCP or `/api/health` (200 while starting is correct liveness; never point it at a data route). Check free-instance hours remaining under Billing.
+4. Website Status page (or `GET /api/data-status?readOnly=1` on the site origin): record `degraded`, `fresh`/`refreshDue`, `lock` (locked, ageMs, leaseRemainingMs), and the latest run trigger/status. Lock-held with minutes remaining only delays the next refresh — serving is unaffected.
 
 ## Monitoring signals worth attention
 

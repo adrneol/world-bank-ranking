@@ -33,7 +33,7 @@ import config, {
   getMetric,
   getSubject,
 } from './config.js';
-import { closeDb, createPrimaryHandle, describeDbTarget, getDb, initDatabase, openExistingLocalDb, pingDatabase, resolveDbMode } from './db/index.js';
+import { clearRemoteRequestDeadline, closeDb, createPrimaryHandle, describeDbTarget, getDb, initDatabase, openExistingLocalDb, pingDatabase, resolveDbMode, setRemoteRequestDeadline } from './db/index.js';
 import { isTransportError } from './db/driver.js';
 import {
   verifyRecoveryCoverage,
@@ -117,6 +117,7 @@ import {
   getRefreshRetryState,
   isRefreshInProgress,
   maybeAutoRefresh,
+  REFRESH_LOCK_LEASE_MS,
   recoverAbandonedRefreshLock,
   refreshData,
 } from './wb/ingest.js';
@@ -292,8 +293,9 @@ export function publicDatabaseTarget(info = activeDbInfo) {
  *     in-flight requests keep their captured reference); the previous fallback
  *     handle is deliberately left open (never closed under live readers).
  *
- * Degraded mode (no usable fallback) intentionally has no automatic recovery
- * here: with no valid dataset to serve, recovery follows a restart. Callers:
+ * Degraded mode (no usable fallback) recovers through maybeRecoverDegraded
+ * below (Update 012): the maintenance tick re-probes the primary on a bounded
+ * cadence instead of requiring a restart. Callers:
  * the TTL middleware (fire-and-forget) and POST /api/data/refresh (awaited,
  * bounded by the probe timeout) so a recovered primary is picked up without
  * a new endpoint and without per-poll work (data-status itself never probes).
@@ -604,6 +606,81 @@ async function runPrimaryRecovery(
     return { recovered: false, reason: 'generation-unknown' };
   } finally {
     if (!promoted && candidate !== fallback) await closeQuietly(candidate);
+  }
+}
+
+/**
+ * Update 012 (F03) — AUTOMATIC RECOVERY FROM DEGRADED BOOT.
+ *
+ * Degraded mode (primary unreachable at boot, no usable fallback) previously
+ * recovered only via restart/redeploy. The existing 60 s maintenance tick now
+ * re-probes the primary through this single-flight, cooldown-gated path:
+ * a FRESH Turso handle (never the possibly-poisoned boot client) is given the
+ * same bounded init budget as boot (DB_INIT_TIMEOUT_MS, enforced at the fetch
+ * layer — see db/index.js); only a fully validated probe (init + ping +
+ * dataset-state read) promotes it and marks the service ready. The previous
+ * degraded handle is deliberately left open (in-flight readers keep their
+ * reference), matching maybeRecoverPrimary's promotion rule. An empty but
+ * reachable primary promotes too: the next maintenance decision then applies
+ * the normal empty-store/TTL rules — no acquisition is forced here, and a
+ * populated committed dataset simply resumes serving (its freshness is then
+ * judged by the usual maybeAutoRefresh decision on the following tick).
+ * Cooldown + single-flight bound the cost: at most one probe per minute,
+ * each itself deadline-bounded. No new scheduler is introduced.
+ */
+export const DEGRADED_REPROBE_MS = 60000;
+let lastDegradedProbeAt = 0;
+let degradedRecoveryFlight = null;
+/** Test seam: reset degraded-recovery coordination (never a DB write). */
+export function resetDegradedRecoveryState() {
+  lastDegradedProbeAt = 0;
+  degradedRecoveryFlight = null;
+}
+export async function maybeRecoverDegraded(shared, { onWarn = null, createProbe = null, configuredMode = null } = {}) {
+  if (degradedRecoveryFlight) return degradedRecoveryFlight;
+  const task = (async () => {
+    if (!shared?.isDegraded) return { recovered: false, reason: 'not-degraded' };
+    const mode = configuredMode ?? resolveDbMode();
+    if (mode !== 'turso' || (!createProbe && !config.tursoDatabaseUrl)) {
+      return { recovered: false, reason: 'primary-not-turso' };
+    }
+    if (Date.now() - lastDegradedProbeAt < DEGRADED_REPROBE_MS) {
+      return { recovered: false, reason: 'cooldown' };
+    }
+    lastDegradedProbeAt = Date.now();
+    if (isRefreshInProgress()) return { recovered: false, reason: 'refresh-in-progress' };
+    let candidate = null;
+    let promoted = false;
+    try {
+      setRemoteRequestDeadline(config.dbInitTimeoutMs);
+      try {
+        candidate = (createProbe ?? createPrimaryHandle)();
+        await initDatabase(candidate);
+        await pingDatabase(candidate);
+        const state = await getDatasetState(candidate);
+        const count = state ? state.observationCount : await countObservations(candidate);
+        if (!Number.isFinite(count) || count < 0) throw new Error('Degraded recovery probe returned no dataset state.');
+      } finally {
+        clearRemoteRequestDeadline();
+      }
+      setActiveTarget(shared, { handle: candidate, provider: 'turso', isFallback: false, isDegraded: false });
+      markServiceReady('ready');
+      promoted = true;
+      console.log('Database recovery: primary reachable; leaving degraded mode.');
+      console.log('Database status: ready');
+      return { recovered: true, reason: 'promoted' };
+    } catch (error) {
+      onWarn?.({ message: 'Primary still unavailable; staying in degraded mode.' });
+      return { recovered: false, reason: 'primary-unavailable' };
+    } finally {
+      if (!promoted && candidate && candidate !== shared.current) await closeQuietly(candidate);
+    }
+  })();
+  degradedRecoveryFlight = task;
+  try {
+    return await task;
+  } finally {
+    degradedRecoveryFlight = null;
   }
 }
 
@@ -2081,6 +2158,23 @@ export function createApp({ db = null, autoRefresh = null, shared = null } = {})
     let lock = null;
     try {
       lock = await getRefreshLockState(h);
+      // Update 012 (F05): additive lease diagnostics (internal timestamps
+      // only) so an interrupted-refresh delay is explainable from status:
+      // age + remaining lease + expiry. The lease is never shortened and
+      // mutual exclusion is unchanged; reads never consult this field.
+      if (lock?.locked) {
+        const updatedMs = Date.parse(lock.updatedAt ?? '');
+        if (Number.isFinite(updatedMs)) {
+          const nowMs = Date.now();
+          lock = {
+            ...lock,
+            ageMs: Math.max(0, nowMs - updatedMs),
+            leaseExpiresAt: new Date(updatedMs + REFRESH_LOCK_LEASE_MS).toISOString(),
+            leaseRemainingMs: Math.max(0, updatedMs + REFRESH_LOCK_LEASE_MS - nowMs),
+            leaseExpired: nowMs - updatedMs >= REFRESH_LOCK_LEASE_MS,
+          };
+        }
+      }
     } catch {
       lock = null;
     }
@@ -2591,6 +2685,12 @@ async function boot() {
   // database. Null = unknown (legacy database): legacy scans apply once,
   // then the row is bootstrapped below and never rescanned per restart.
   let datasetState = null;
+  // Update 012 (F01): the whole pre-readiness Turso sequence runs under one
+  // overall deadline enforced at the fetch layer (db/index.js). A hung remote
+  // now fails into the degraded branch within DB_INIT_TIMEOUT_MS instead of
+  // wedging readiness forever; local SQLite ignores the deadline by design.
+  const bootInitStartedAt = Date.now();
+  setRemoteRequestDeadline(config.dbInitTimeoutMs);
   try {
     db = getDb();
     await initDatabase(db, { localFile: target.mode === 'local' });
@@ -2642,6 +2742,7 @@ async function boot() {
       // Phase 8G: the HTTP server above already listens. Record the failed
       // state (in case anything observes before exit), close the listener,
       // then fail exactly as before (development fast-fail on init errors).
+      clearRemoteRequestDeadline();
       setServiceReadiness({ ready: false, state: 'failed', message: `Data service failed to start: ${error.message}` });
       try {
         await new Promise((resolve) => server.close(resolve));
@@ -2670,11 +2771,27 @@ async function boot() {
     const state = await getRefreshLockState(db);
     if (state?.locked) {
       const recovered = await recoverAbandonedRefreshLock(db, { local: shared.provider === 'sqlite', reason: 'server boot recovery' });
-      if (!recovered.skipped) console.log('Recovered an abandoned refresh lock.');
+      if (!recovered.skipped) {
+        console.log('Recovered an abandoned refresh lock.');
+      } else {
+        // Update 012 (F05): an unexpired lease from an interrupted refresh is
+        // respected (never cleared early), but say so with its age so the
+        // resulting ≤lease freshness delay is diagnosable. Serving is
+        // unaffected; the maintenance/boot stale checks retry after expiry.
+        const updatedMs = Date.parse(state.updatedAt ?? '');
+        const ageMs = Number.isFinite(updatedMs) ? Math.max(0, Date.now() - updatedMs) : null;
+        const remainingMs = ageMs === null ? null : Math.max(0, REFRESH_LOCK_LEASE_MS - ageMs);
+        console.warn(
+          `Refresh lock held by an earlier run (age ${ageMs === null ? 'unknown' : `${Math.round(ageMs / 1000)}s`}` +
+          `${remainingMs === null ? '' : `, lease expires in ${Math.round(remainingMs / 1000)}s`}); ` +
+          'serving the committed dataset; refresh deferred until the lease expires.',
+        );
+      }
     }
   } catch (error) {
     console.warn(`Refresh-lock recovery skipped: ${error.message}`);
   }
+  clearRemoteRequestDeadline();
 
   // Initialization complete: further /api traffic serves normally. Seeding of
   // an empty database and stale-cache refresh below stay background work —
@@ -2682,8 +2799,8 @@ async function boot() {
   markServiceReady(degraded ? 'degraded' : 'ready');
   console.log(
     degraded
-      ? 'Database status: degraded (empty dataset, no automatic seeding)'
-      : 'Database status: ready',
+      ? `Database status: degraded (empty dataset, automatic recovery probing active; initialization ${Date.now() - bootInitStartedAt}ms)`
+      : `Database status: ready (initialization ${Date.now() - bootInitStartedAt}ms)`,
   );
 
   // First-run behavior: ingest on empty when enabled — now in the
@@ -2731,7 +2848,12 @@ async function boot() {
         }
       }
       const cache = await getCacheStatus(db);
-      if (cache.refreshDue || shared.refreshSync.configured.size > 1) {
+      // Update 012 (F06): the boot check now decides only for the SERVING
+      // store. A fresh serving Turso must not pay for peer discovery at boot
+      // (peer open + possible ephemeral-peer rebuild acquisition competing
+      // with first reads on a constrained instance); the 60 s maintenance
+      // tick runs the same checkReplica decision moments later, post-ready.
+      if (cache.refreshDue) {
         // Stale cache at boot: refresh in the background while serving.
         // maybeAutoRefresh() re-checks all guards (freshness, locks,
         // post-failure cooldown), so this is safe to attempt unconditionally.
@@ -2762,7 +2884,17 @@ async function boot() {
   // The server clock owns TTL checks even when every local UI request uses
   // signed, passive ingress. Start it before optional integrity reporting.
   const stopMaintenance = config.autoRefreshOnStale ? startMaintenance(async () => {
-    if (!getServiceReadiness().ready || shared.isDegraded) return;
+    if (!getServiceReadiness().ready) return;
+    if (shared.isDegraded) {
+      // Update 012 (F03): bounded re-probe out of degraded mode (single-flight
+      // + cooldown inside maybeRecoverDegraded). On recovery, fall through so
+      // this same tick applies the normal freshness decision to the healed
+      // handle; while still degraded, nothing else runs this tick.
+      const recovered = await maybeRecoverDegraded(shared, {
+        onWarn: (w) => console.warn(`Degraded recovery: ${w.message}`),
+      });
+      if (!recovered?.recovered) return;
+    }
     if (shared.isFallback) await maybeRecoverPrimary(shared, {
       reconcile: !shared.refreshSync.pending, onWarn: w => console.warn(`Primary recovery: ${w.message}`),
     });
