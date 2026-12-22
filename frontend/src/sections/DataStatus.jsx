@@ -120,12 +120,15 @@ export default function DataStatus({ onRefreshed, observedStatus }) {
       : null;
   const persistedPeerSync = data?.lastRefresh?.trigger === 'peer' ||
     (persistedSummary?.sourceCheck && persistedSummary?.timing?.sourceRequests === 0);
-  const peerSync = polling ? data?.progress?.trigger === 'peer' : Boolean(persistedPeerSync);
   const persistedKeys = Array.isArray(persistedSummary?.metricKeys) ? persistedSummary.metricKeys : [];
   // Prefer live while a run is active or when it holds the only terminal
   // record; otherwise the persisted snapshot (identical content, durable).
-  const useLive =
-    liveKeys.length > 0 && (polling || liveTerminal || persistedKeys.length === 0);
+  const liveRunId = data?.progress?.runId;
+  const persistedRunId = data?.lastRefresh?.runId;
+  const newerLiveTerminal = liveTerminal && Number.isInteger(liveRunId) &&
+    Number.isInteger(persistedRunId) && liveRunId > persistedRunId;
+  const useLive = liveKeys.length > 0 && (polling || newerLiveTerminal || persistedKeys.length === 0);
+  const peerSync = useLive ? !refreshState.running && ['peer','sync'].includes(data?.progress?.trigger) : Boolean(persistedPeerSync);
   const activeKeys = useLive ? liveKeys : persistedKeys;
   const activeLabels = useLive
     ? liveLabels
@@ -166,7 +169,7 @@ export default function DataStatus({ onRefreshed, observedStatus }) {
     const checked =
       outcomeCounts.checked ?? (total !== null ? Math.max(0, total - notAttempted) : null);
     const parts = [];
-    if (checked !== null && checked !== undefined) parts.push(`${checked} ${peerSync ? 'reconciled' : 'checked'}`);
+    if (checked !== null && checked !== undefined) parts.push(`${checked} ${persistedPeerSync ? 'reconciled' : 'checked'}`);
     if (outcomeCounts.updated !== undefined) parts.push(`${outcomeCounts.updated} changed`);
     if (outcomeCounts.unchanged !== undefined) parts.push(`${outcomeCounts.unchanged} unchanged`);
     if (outcomeCounts.failed !== undefined) parts.push(`${outcomeCounts.failed} failed`);

@@ -42,9 +42,12 @@ Public aliases `/api/public/*` reuse the same handlers when `PUBLIC_READ_API_ENA
 flowchart TD
   T[Startup check / maintenance tick<br/>or POST /api/data/refresh] --> L{Acquire refresh leases<br/>shared Turso first}
   L -->|held| X[409 / defer with persisted retry state]
-  L -->|free| D{Automatic and fresh<br/>validated peer available?}
-  D -->|yes| Q[Reconcile verified peer evidence<br/>or reconstruct eligible SQLite]
-  D -->|source due / manual / recovery required| S[Acquire shared source:<br/>country metadata + requested indicators,<br/>complete pagination per indicator]
+  L -->|free| D{Admission under leases<br/>newest committed evidence and pending stage}
+  D -->|already current| N[No-op, original source clock retained]
+  D -->|eligible older peer| Q[Reconcile verified peer evidence<br/>or reconstruct eligible SQLite]
+  D -->|validated current stage| Q
+  D -->|peer blocked or unavailable| X
+  D -->|TTL due / manual / evidenced recovery| S[Acquire shared source:<br/>country metadata + requested indicators,<br/>complete pagination per indicator]
   Q --> C
   S --> V{Vintage guard:<br/>not older than committed floor?}
   V -->|older| R[Recheck once per indicator;<br/>persistent older = reject, both stores]
@@ -59,7 +62,7 @@ Source acquisition window is bounded (≥10 minutes or three full retry budgets,
 
 ## 4. Coordinated dual-database refresh
 
-When both stores are configured, eligible and reachable, **one** validated acquisition is shared. Each store publishes independently (separate atomic delta transactions, attempt timestamps and generations). All successful publications of one acquisition carry the same validated source-check timestamp and pagination evidence. The shared Turso lease is held through the coordinated operation, with an automatic freshness recheck after acquisition of leases. A failed target replays its valid staged candidate later without re-fetching, or reconciles from a scope-compatible validated peer. A divergent Turso primary or insufficient evidence can require one validated recovery acquisition. Production Turso deployments require a verified persistent SQLite directory by default. With `ALLOW_EPHEMERAL_SQLITE_FALLBACK=true` and no declared directory, temporary SQLite is eligible for maintenance while the process runs. Storage eligibility follows configured primary mode and is independent of the currently serving provider.
+When both stores are configured, eligible and reachable, **one** validated acquisition is shared. There can be three physical stores when local and hosted processes use the same Turso and separate private SQLite files. Compatible validated evidence propagates across that topology through the shared database without acquiring the source again. Each store publishes independently (separate atomic delta transactions, attempt timestamps and generations). All successful publications of one acquisition carry the same validated source-check timestamp and pagination evidence. The shared Turso lease is held through the coordinated operation, with an automatic freshness recheck after acquisition of leases. A failed target can replay its still-current validated stage later or reconcile from a scope-compatible validated peer. If another process has already committed a newer source check, the older stage is discarded under the shared lease. An already-current pair does no publication or full comparison. A divergent Turso primary, incompatible acquisition scope or invalid donor evidence can require a source recovery acquisition with an explicit reason. A newer compatible Turso acquisition can update an older private SQLite even inside that peer’s previous TTL. Production Turso deployments require a verified persistent SQLite directory by default. With `ALLOW_EPHEMERAL_SQLITE_FALLBACK=true` and no declared directory, temporary SQLite is eligible for maintenance while the process runs. Storage eligibility follows configured primary mode and is independent of the currently serving provider.
 
 ```mermaid
 flowchart LR

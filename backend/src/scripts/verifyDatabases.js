@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { createClient } from '@libsql/client';
 import config from '../config.js';
 import { createConfiguredTursoHandle, persistentLocalStorageAvailable, resolveDbMode } from '../db/index.js';
-import { compareDatasetContent, getDatasetState, refreshRunOutcome, refreshLockStatus, parseProgressSummary } from '../db/repository.js';
+import { compareDatasetContent, getDatasetState, refreshRunOutcome, refreshLockStatus, parseProgressSummary, getLatestFetchRun, paginationProof } from '../db/repository.js';
 import { getCacheStatus } from '../wb/ingest.js';
 
 const compare = process.argv.includes('--compare');
@@ -30,11 +30,12 @@ for (const provider of ['sqlite', 'turso']) {
     }
     const db = provider === 'sqlite' ? createClient({ url: pathToFileURL(config.databaseFile).href }) : createConfiguredTursoHandle();
     handles[provider] = db;
-    const { cache, state, lock } = await bounded(async () => ({ cache: await getCacheStatus(db), state: await getDatasetState(db), lock: await refreshLockStatus(db) }), 20_000);
+    const { cache, state, lock, evidence } = await bounded(async () => ({ cache: await getCacheStatus(db), state: await getDatasetState(db), lock: await refreshLockStatus(db), evidence: paginationProof(await getLatestFetchRun(db)) }), 20_000);
     states[provider] = state;
     report.stores[provider] = { configured: true, available: true, observations: cache.observations,
       vintage: cache.wbLastUpdated, lastSuccessAt: cache.lastSuccessAt, fresh: cache.fresh, ttlHours: cache.ttlHours,
       paginationVerified: cache.paginationVerified, sourceCheckId: cache.sourceCheckId,
+      acquisition: evidence ? { kind: evidence.kind, sourceRequests: evidence.kind === 'legacy' ? evidence.sourceRequests : evidence.requests, origin: evidence.origin ?? null } : null,
       generation: state?.contentVersion ?? null, lastEconomicWriteAt: state?.maxFetchedAt ?? null,
       refreshLock: { locked: Boolean(lock?.locked), runId: lock?.runId ?? null },
       latestRun: cache.lastRun ? { id: cache.lastRun.id, trigger: cache.lastRun.trigger, outcome: refreshRunOutcome(cache.lastRun),

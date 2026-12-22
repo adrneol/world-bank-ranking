@@ -71,6 +71,10 @@ export function isTransportError(error) {
   return error.name === 'TypeError' || TRANSPORT_MESSAGE_PATTERN.test(error.message ?? '');
 }
 
+export function isLockContentionError(error) {
+  return /^SQLITE_(BUSY|LOCKED)(?:_|$)/.test(error?.code ?? '');
+}
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Delay before a read retry (tests override with WB_READ_RETRY_DELAY_MS). */
@@ -84,28 +88,28 @@ export function readRetryDelayMs() {
 
 /**
  * Run one idempotent read with a single bounded retry on transport-class
- * failures. The retry re-issues the identical statement; any second failure
- * (whatever its class) propagates. Non-transport errors never retry.
+ * failure or client-level SQLite contention. Never retry a busy publication
+ * transaction or treat SQLite contention as a remote transport outage.
  */
-async function withReadRetry(fn) {
+async function withReadRetry(fn, allowBusy = false) {
   try {
     return await fn();
   } catch (error) {
-    if (!isTransportError(error)) throw error;
+    if (!isTransportError(error) && !(allowBusy && isLockContentionError(error))) throw error;
     await sleep(readRetryDelayMs());
     return await fn();
   }
 }
 
 export async function queryAll(handle, sql, args = []) {
-  return withReadRetry(async () => (await handle.execute({ sql, args })).rows);
+  return withReadRetry(async () => (await handle.execute({ sql, args })).rows, typeof handle.transaction === 'function');
 }
 
 export async function queryGet(handle, sql, args = []) {
   return withReadRetry(async () => {
     const result = await handle.execute({ sql, args });
     return result.rows.length > 0 ? result.rows[0] : null;
-  });
+  }, typeof handle.transaction === 'function');
 }
 
 export async function queryRun(handle, sql, args = []) {
@@ -187,7 +191,15 @@ export async function batchGet(handle, statements) {
     }
     return out;
   }
-  const results = await handle.batch(list);
+  let results;
+  try { results = await handle.batch(list); }
+  catch (error) {
+    // File-backed shared coordination can contend when an independent
+    // process commits. Retry this idempotent client read once, outside a tx.
+    if (typeof handle.transaction !== 'function' || !isLockContentionError(error)) throw error;
+    await sleep(readRetryDelayMs());
+    results = await handle.batch(list);
+  }
   return results.map((result) => result.rows);
 }
 

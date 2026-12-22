@@ -116,6 +116,7 @@ import {
   getRefreshLockState,
   getRefreshRetryState,
   isRefreshInProgress,
+  isDatabaseRefreshInProgress,
   maybeAutoRefresh,
   REFRESH_LOCK_LEASE_MS,
   recoverAbandonedRefreshLock,
@@ -589,7 +590,7 @@ async function runPrimaryRecovery(
     lastReconcileAttemptAt = Date.now();
     try {
       shared.refreshSync?.remember?.(candidate, 'turso');
-      const summary = await refreshData({ db: candidate, trigger: 'recovery', preserveObservationKeys: true,
+      const summary = await refreshData({ db: candidate, trigger: 'recovery', preserveObservationKeys: true, automatic: true, recoveryReason: proof.reason,
         sync: shared.refreshSync, onWarn });
       if (summary?.status !== 'success') return { recovered: false, reason: 'reconcile-failed' };
     } catch {
@@ -2284,10 +2285,19 @@ export function createApp({ db = null, autoRefresh = null, shared = null } = {})
     // Phase 8F: the visible history payload is EXACTLY the latest 5 runs.
     // Historical fetch_runs rows stay in the database; only this payload is
     // limited. lastRefresh above is the persisted terminal summary (separate).
+    // Origin scheduling diagnostics are available in the administrative CLI;
+    // the public status contract needs only the validated acquisition evidence.
+    const publicRun = run => {
+      const summary = parseProgressSummary(run?.progress_summary);
+      if (!summary?.sourceCheck?.origin) return run;
+      const sourceCheck = { ...summary.sourceCheck };
+      delete sourceCheck.origin;
+      return { ...run, progress_summary: JSON.stringify({ ...summary, sourceCheck }) };
+    };
     let latestRuns = [];
     try {
       const rows = await listFetchRuns(h, 5);
-      latestRuns = rows.map((run) => {
+      latestRuns = rows.map(publicRun).map((run) => {
         const summary = normalizeRefreshProgress(run);
         return {
           ...run,
@@ -2303,7 +2313,7 @@ export function createApp({ db = null, autoRefresh = null, shared = null } = {})
     }
     let lastRefresh = null;
     if (persistedRefresh) {
-      const summary = normalizeRefreshProgress(persistedRefresh);
+      const summary = normalizeRefreshProgress(publicRun(persistedRefresh));
       lastRefresh = {
         runId: persistedRefresh.id,
         status: persistedRefresh.status,
@@ -2338,7 +2348,7 @@ export function createApp({ db = null, autoRefresh = null, shared = null } = {})
       : null;
     res.json({
       ...cache,
-      lastRun: cache.lastRun ? { ...cache.lastRun, outcome: refreshRunOutcome(cache.lastRun),
+      lastRun: cache.lastRun ? { ...publicRun(cache.lastRun), outcome: refreshRunOutcome(cache.lastRun),
         ...(['partial','failed'].includes(cache.lastRun.status) ? { planned_rows_upserted: parseProgressSummary(cache.lastRun.progress_summary)?.timing?.plannedRowsUpserted ?? cache.lastRun.rows_upserted ?? 0, rows_upserted: 0 } : {}) } : null,
       observations: capturedState?.observationCount??cache.observations,
       empty: capturedState ? capturedState.observationCount===0:cache.empty,
@@ -2360,7 +2370,7 @@ export function createApp({ db = null, autoRefresh = null, shared = null } = {})
       // untouched, so this timestamp keeps meaning "the stored data changed",
       // not "anything at all was written". Null when nothing is stored yet.
       lastDataChangeAt: capturedState ? capturedState.maxFetchedAt : fingerprint?.maxFetchedAt ?? null,
-      inProgress: isRefreshInProgress() && (!getIngestProgress()?.databaseTarget || getIngestProgress().databaseTarget === target.provider),
+      inProgress: isDatabaseRefreshInProgress() && (!getIngestProgress()?.databaseTarget || getIngestProgress().databaseTarget === target.provider),
       progress: (!getIngestProgress()?.databaseTarget || getIngestProgress().databaseTarget === target.provider) ? getIngestProgress() : null,
       // Phase 8E: persisted last completed refresh (survives remount/reload;
       // live `progress` above remains the in-memory ledger during a run).

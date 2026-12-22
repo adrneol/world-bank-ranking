@@ -328,3 +328,17 @@ test('partial refresh never triggers transport retry', async () => {
     db.close();
   }
 });
+
+
+test('client-level SQLite busy is retried once for idempotent batched status reads only', async () => {
+  const { batchGet, isTransportError } = await import('../src/db/driver.js');
+  const error = Object.assign(new Error('SQLITE_BUSY: cannot commit transaction - SQL statements in progress'), { code: 'SQLITE_BUSY' });
+  assert.equal(isTransportError(error), false);
+  let attempts = 0;
+  const client = { transaction() {}, async batch() { if (++attempts === 1) throw error; return [{ rows: [{ value: 1 }] }]; } };
+  assert.deepEqual(await batchGet(client, [{ sql: 'SELECT 1 AS value' }]), [[{ value: 1 }]]);
+  assert.equal(attempts, 2);
+  attempts = 0;
+  await assert.rejects(batchGet({ async batch() { attempts++; throw error; } }, [{ sql: 'SELECT 1' }]), { code: 'SQLITE_BUSY' });
+  assert.equal(attempts, 1);
+});

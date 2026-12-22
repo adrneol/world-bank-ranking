@@ -60,8 +60,9 @@
 import { METRICS, PRODUCTION_METRIC_KEYS, config, isProductionMetric } from '../config.js';
 import { getDb } from '../db/index.js';
 import { observationDelta } from './observationDelta.js';
-import { batchGet, isTransportError, queryAll } from '../db/driver.js';
-import { runIntegrityChecks } from '../services/integrity.js';
+import { isTransportError, isLockContentionError, queryAll } from '../db/driver.js';
+import { runIntegrityChecks, runCheapIntegrityChecks, runMetadataIntegrityChecks } from '../services/integrity.js';
+import { verifiedGenerationChecks } from '../services/maintenance.js';
 import fs from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import os from 'node:os';
@@ -292,6 +293,8 @@ export function scheduleRefreshRetry(db, { trigger = 'ttl', onWarn = null, sync 
 export function isRefreshInProgress() {
   return refreshInProgress || coordinatedRefreshInProgress;
 }
+
+export function isDatabaseRefreshInProgress() { return refreshInProgress; }
 
 export function getIngestProgress() {
   return lastProgress;
@@ -820,11 +823,12 @@ async function cleanupStagingDir(dir) {
 /** One independently validated acquisition, replayed to each store. Only the
  * current indicator is held in memory; replay files retain the raw strings,
  * identity and vintage, with the existing digest check. */
-function acquisitionProof(results, requests) {
+function acquisitionProof(results, requests, origin) {
+  if (!(requests > 0)) throw new WorldBankPayloadError('A new acquisition proof requires actual source requests.');
   const series = results.map(result => ({ code: result.indicatorCode,
     pagesFetched: result.completeness?.pagesFetched, declaredPages: result.completeness?.declaredPages,
     declaredTotal: result.completeness?.declaredTotal, receivedRows: result.completeness?.receivedRows }));
-  return { kind: 'acquisition', id: randomUUID(), checkedAt: new Date().toISOString(), requests,
+  return { kind: 'acquisition', id: randomUUID(), checkedAt: new Date().toISOString(), requests, origin,
     pagesFetched: series.reduce((sum, item) => sum + (item.pagesFetched ?? 0), 0), series };
 }
 
@@ -839,8 +843,9 @@ function createSharedSource(metricKeys) {
   return {
     recordAttempt() { requests += 1; },
     get requests() { return requests; },
-    evidence(results) {
-      evidence ??= acquisitionProof(results, requests);
+    get proof() { return evidence; },
+    evidence(results, origin) {
+      evidence ??= acquisitionProof(results, requests, origin);
       return evidence;
     },
     async countries(load) {
@@ -883,7 +888,7 @@ export function createRefreshSynchronization({ identify, open, configured = ['sq
 export function getSynchronizationStatus(sync) {
   if (!sync) return null;
   return { enabled: sync.configured.size > 1, targets: [...new Set([...sync.configured, ...Object.keys(sync.targets)])].map(id => ({ id, ...sync.targets[id] })),
-    retryAt: sync.pending ? new Date(sync.pending.dueAt).toISOString() : null };
+    retryAt: sync.pending ? new Date(sync.pending.dueAt).toISOString() : null, decision: sync.decision ?? null };
 }
 
 export async function closeRefreshSynchronization(sync) {
@@ -1006,7 +1011,8 @@ export async function refreshData(options = {}) {
   coordinatedRefreshInProgress = true;
   try {
     if (options.sync?.configured.size > 1) return await refreshSynchronized(options);
-    const summary = await refreshDatabase(options);
+    const provider = options.sync?.identify(options.db ?? getDb());
+    const summary = await refreshDatabase({ ...options, databaseTarget: options.databaseTarget ?? provider, sourceServingProvider: provider });
     if (summary.status === 'success') noteRefreshSuccess();
     return summary;
   } finally { coordinatedRefreshInProgress = false; }
@@ -1014,39 +1020,51 @@ export async function refreshData(options = {}) {
 
 /** Reuse an independently verified committed acquisition through the ordinary
  * delta publication path. Both database leases are held by the coordinator. */
-async function reconcileCommittedPeer(donor, recipient, request, { empty, recipientFresh, recipientId, donorId, reservation }) {
+async function reconcileCommittedPeer(donor, recipient, request, { recipientStatus, recipientId, donorId, reservation }) {
   const run = await getLatestFetchRun(donor);
   const proof = paginationProof(run);
   const { fetchedStartYear, fetchedEndYear, metricKeys } = validateRefreshRequest(request);
   const codes = metricKeys.map(key => METRICS[key].indicatorCode).sort();
-  if (!proof || run.fetched_start_year !== fetchedStartYear || run.fetched_end_year !== fetchedEndYear ||
+  if (!proof) return { reason: 'DONOR_PAGINATION_UNVERIFIED' };
+  if (run.fetched_start_year !== fetchedStartYear || run.fetched_end_year !== fetchedEndYear ||
       JSON.stringify(String(run.indicators).split(',').sort()) !== JSON.stringify(codes) ||
-      metricKeys.length !== PRODUCTION_METRIC_KEYS.length) return null;
+      metricKeys.length !== PRODUCTION_METRIC_KEYS.length) return { reason: 'DONOR_SCOPE_INCOMPATIBLE' };
   // Legacy direct acquisitions may supply their persisted audit. A historical
   // replay without pagination evidence cannot serve as a donor.
-  if (!(await runIntegrityChecks(donor)).passed) return null;
   const state = await getDatasetState(donor);
-  if (!state || !state.observationCount) return null;
-  const mayRebuild = recipientId === 'sqlite' && donorId === 'turso' && !recipientFresh;
-  if (!mayRebuild && (empty || !(await compareDatasetContent(donor, recipient, { compareVintages: true })).identical)) return null;
+  if (!state || !state.observationCount) return { reason: 'DONOR_STATE_UNVERIFIED' };
+  const storedChecks = verifiedGenerationChecks(state);
+  const checksPassed = storedChecks
+    ? (await runCheapIntegrityChecks(donor)).concat(await runMetadataIntegrityChecks(donor)).every(check => check.status === 'pass')
+    : (await runIntegrityChecks(donor)).passed;
+  if (!checksPassed) return { reason: 'DONOR_INTEGRITY_FAILED' };
+  // A private SQLite can be behind the shared acquisition while still inside
+  // its own TTL. Compare acquisition order, never the recipient's age alone.
+  if (recipientStatus.paginationVerified && recipientStatus.lastSuccessAt > proof.checkedAt) {
+    return { reason: 'DONOR_OLDER_THAN_RECIPIENT' };
+  }
+  const mayRebuild = recipientId === 'sqlite' && donorId === 'turso';
+  if (!mayRebuild && (recipientStatus.empty || !(await compareDatasetContent(donor, recipient, { compareVintages: true })).identical)) {
+    return { reason: 'PRIMARY_DIVERGENCE_REQUIRES_SOURCE' };
+  }
 
   const [donorFloors, recipientFloors] = await Promise.all([
     getRefreshVintageFloors(donor, metricKeys, fetchedStartYear, fetchedEndYear),
     getRefreshVintageFloors(recipient, metricKeys, fetchedStartYear, fetchedEndYear),
   ]);
   const donorVintages = new Map(donorFloors.map(row => [row.metricKey, row.vintage]));
-  if (recipientFloors.some(row => row.vintage && (!donorVintages.get(row.metricKey) || donorVintages.get(row.metricKey) < row.vintage))) return null;
+  if (recipientFloors.some(row => row.vintage && (!donorVintages.get(row.metricKey) || donorVintages.get(row.metricKey) < row.vintage))) return { reason: 'RECIPIENT_VINTAGE_AHEAD' };
   const catalog = await getRefreshCatalog(donor);
   const targetCatalog = await getRefreshCatalog(recipient);
   const countryIds = new Set(catalog.countries.map(row => row.id));
   const indicatorCodes = new Set(catalog.indicators.map(row => row.code));
-  if (targetCatalog.countries.some(row => !countryIds.has(row.id)) || targetCatalog.indicators.some(row => !indicatorCodes.has(row.code))) return null;
+  if (targetCatalog.countries.some(row => !countryIds.has(row.id)) || targetCatalog.indicators.some(row => !indicatorCodes.has(row.code))) return { reason: 'RECIPIENT_CATALOG_INCOMPATIBLE' };
   const stats = await queryAll(donor, 'SELECT * FROM ingest_year_stats WHERE fetch_run_id = ?', [run.id]);
   if (new Set(stats.map(row => row.metric_key)).size !== metricKeys.length ||
       stats.reduce((sum, row) => sum + row.rows_written, 0) !== state.observationCount ||
-      stats.reduce((sum, row) => sum + row.rows_received, 0) !== run.rows_retrieved) return null;
+      stats.reduce((sum, row) => sum + row.rows_received, 0) !== run.rows_retrieved) return { reason: 'DONOR_AUDIT_UNVERIFIED' };
   const outside = await queryAll(recipient, 'SELECT 1 FROM observations WHERE year < ? OR year > ? LIMIT 1', [fetchedStartYear, fetchedEndYear]);
-  if (outside.length) return null;
+  if (outside.length) return { reason: 'RECIPIENT_SCOPE_EXTRAS' };
   const countries = catalog.countries.map(row => ({ id: row.id, iso2: row.iso2, iso3: row.iso3,
     name: row.name, region: row.region, regionId: row.region_id, adminRegion: row.admin_region,
     incomeLevel: row.income_level, lendingType: row.lending_type, capitalCity: row.capital_city,
@@ -1093,7 +1111,7 @@ async function reconcileCommittedPeer(donor, recipient, request, { empty, recipi
   };
   const summary = await refreshDatabase({ ...request, db: recipient, trigger: 'peer', sourceReplay: source,
     heldLock: reservation, databaseTarget: recipientId, peerSnapshot: snapshot, peerEvidence: { provider: donorId, runId: run.id } });
-  return summary.status === 'success' ? summary : null;
+  return summary.status === 'success' ? { summary } : { reason: 'PEER_PUBLICATION_INCOMPLETE' };
 }
 
 async function refreshSynchronized(options) {
@@ -1106,18 +1124,25 @@ async function refreshSynchronized(options) {
   const request = { startYear: validated.requestedStartYear, endYear: validated.requestedEndYear, indicators: validated.metricKeys };
   const requestedTargets = retry?.ids ?? options.onlyTargets ?? [activeId, ...[...sync.configured].filter(id => id !== activeId)];
   const startedAt = retry?.startedAt ?? Date.now();
-  const source = retry?.source && Date.now() - startedAt < (options.ttlHours ?? config.cacheTtlHours) * 3_600_000
-    ? retry.source : createSharedSource(request.indicators);
-  // A peer-only retry can use an existing source snapshot without touching
-  // the serving database. When the peer needs a new source check, share its
-  // newly validated candidate with the serving database too so revisions
-  // discovered by the peer cannot wait for a second TTL interval.
-  const refreshServingAfterPeer = source !== retry?.source && !requestedTargets.includes(activeId);
-  const targets = refreshServingAfterPeer ? [...requestedTargets, activeId] : requestedTargets;
+  const ttlHours = options.ttlHours ?? config.cacheTtlHours;
+  const cachedProof = retry?.source?.proof;
+  const cachedReplay = retry?.source?.complete && cachedProof &&
+    Date.now() - Date.parse(cachedProof.checkedAt) < ttlHours * 3_600_000 ? retry.source : null;
+  let source = cachedReplay ?? createSharedSource(request.indicators);
+  let refreshServingAfterPeer = !cachedReplay && !requestedTargets.includes(activeId);
+  let targets = refreshServingAfterPeer ? [...requestedTargets, activeId] : requestedTargets;
+  const leaseTargets = options.automatic ? [...new Set([activeId, ...sync.configured])] : targets;
+  if (options.automatic && !cachedReplay) targets = [...new Set([...targets, ...leaseTargets])];
   if (sync.pending?.source && sync.pending.source !== source) await sync.pending.source.close();
   sync.pending = null;
+  let sourceReason = options.automatic ? 'ttl-expired' : (options.recoveryReason ? `recovery:${options.recoveryReason}` : 'manual');
+  const decision = (mode, reason, rejections = []) => {
+    sync.decision = { mode, reason, ...(rejections.length ? { rejections } : {}) };
+  };
+  decision('planning', options.automatic ? 'automatic' : 'manual');
+  let leaseStartedAt = null;
   const failed = [];
-  const requestsAtStart = source.requests;
+  let requestsAtStart = source.requests;
   let activeSummary = null;
   let activeError = null;
   let activeProgress = lastProgress;
@@ -1140,14 +1165,14 @@ async function refreshSynchronized(options) {
     // same provider order before the first WDI request. Opposite serving
     // modes therefore cannot each fetch while holding only their own lock.
     // An unreachable store does not prevent the other from refreshing.
-    if (targets.length > 1) {
-      for (const id of targets.filter(id => id !== activeId)) {
+    if (leaseTargets.length > 1) {
+      for (const id of leaseTargets.filter(id => id !== activeId)) {
         try { opened.set(id, options.preparedTarget?.id === id ? options.preparedTarget : await sync.open(id)); }
         catch (error) { openErrors.set(id, error); sync.targets[id] = { ...sync.targets[id], state: 'failed', reason: 'TARGET_UNAVAILABLE' }; }
       }
       // Turso is shared by local and hosted instances. Their SQLite files
       // need not be the same. Hold every lease through all publications.
-      for (const id of [...targets].sort((a, b) => a === 'turso' ? -1 : b === 'turso' ? 1 : a.localeCompare(b))) {
+      for (const id of [...leaseTargets].sort((a, b) => a === 'turso' ? -1 : b === 'turso' ? 1 : a.localeCompare(b))) {
         if (openErrors.has(id)) continue;
         const db = id === activeId ? activeDb : opened.get(id).db;
         const holder = `sync:pid-${process.pid}:${randomUUID()}`;
@@ -1159,10 +1184,12 @@ async function refreshSynchronized(options) {
           }
           const heartbeat = setInterval(() => renewRefreshLock(db, holder).catch(() => {}), REFRESH_LOCK_HEARTBEAT_MS);
           heartbeat.unref?.();
+          leaseStartedAt ??= performance.now();
           reservations.set(id, { db, holder, heartbeat });
         } catch (error) {
-          if (error.code === 'REFRESH_IN_PROGRESS' || ['SQLITE_BUSY','SQLITE_LOCKED'].includes(error.code)) {
+          if (error.code === 'REFRESH_IN_PROGRESS' || isLockContentionError(error)) {
             error.code = 'REFRESH_IN_PROGRESS';
+            decision('deferred', 'shared-lease-contention');
             if (retry) sync.pending = { ...retry, source: source.complete ? source : null,
               dueAt: Date.now() + getRefreshRetryDelayMs(retry.attempts) };
             if (!sync.pending?.source) await source.close();
@@ -1174,57 +1201,95 @@ async function refreshSynchronized(options) {
         }
       }
     }
-    // Re-read freshness after acquiring the shared lease. A competing process
-    // may have just completed the source check, or a fresh peer may supply it.
-    if (options.automatic && !retry?.source && targets.length > 1 && reservations.size) {
+    // All automatic work, including delayed replay, is admitted here under
+    // the shared lease. An optimistic stale decision is never authority to
+    // start an acquisition or overwrite a newer committed source check.
+    if (options.automatic && reservations.size) {
       const reachable = [];
       for (const [id, reservation] of reservations) {
         try {
-          const cache = await getCacheStatus(reservation.db, { ttlHours: options.ttlHours });
-          reachable.push({ id, db: reservation.db, holder: reservation.holder, cache });
+          const cache = await getCacheStatus(reservation.db, { ttlHours });
+          reachable.push({ id, db: reservation.db, cache });
           sync.targets[id] = { ...sync.targets[id], state: cache.fresh ? 'current' : 'due',
-            lastSuccessAt: cache.lastSuccessAt, observations: cache.observations };
+            lastSuccessAt: cache.lastSuccessAt, observations: cache.observations, rowsUpserted: 0, sourceRequests: 0 };
+        } catch (error) {
+          if (!isTransportError(error)) throw error;
+          openErrors.set(id, error);
         }
-        catch (error) { openErrors.set(id, error); }
       }
-      const fresh = reachable.filter(item => item.cache.fresh).sort((a, b) =>
-        String(b.cache.lastSuccessAt).localeCompare(String(a.cache.lastSuccessAt)));
-      if (reachable.length === 1 && fresh.length === 1) {
-        sync.nextCheckAt = Date.now() + 60000;
+      const fresh = reachable.filter(item => item.cache.fresh && item.cache.paginationVerified).sort((a, b) =>
+        String(b.cache.lastSuccessAt).localeCompare(String(a.cache.lastSuccessAt)) || (a.id === 'turso' ? -1 : 1));
+      const superseded = cachedReplay && fresh.some(item => item.cache.lastSuccessAt > cachedProof.checkedAt ||
+        (item.cache.lastSuccessAt === cachedProof.checkedAt && item.cache.sourceCheckId !== cachedProof.id));
+      if (superseded) {
         await source.close();
-        return { status: 'success', synchronizationOnly: true, synchronization: { ...getSynchronizationStatus(sync), sourceRequests: 0 } };
+        source = createSharedSource(request.indicators);
+        requestsAtStart = 0;
+        refreshServingAfterPeer = !requestedTargets.includes(activeId);
+        targets = [...new Set([...requestedTargets, ...leaseTargets])];
       }
-      if (reachable.length === 2 && fresh.length) {
-        const same = fresh.length === 2 && fresh[0].cache.lastSuccessAt === fresh[1].cache.lastSuccessAt &&
-          fresh[0].cache.sourceCheckId === fresh[1].cache.sourceCheckId &&
-          fresh[0].cache.observations === fresh[1].cache.observations && fresh[0].cache.wbLastUpdated === fresh[1].cache.wbLastUpdated &&
-          fresh.every(item => item.cache.paginationVerified);
-        let reconciled = same;
-        let peerSummary = null;
-        if (!same) {
-          for (const donor of fresh) {
-            const recipient = reachable.find(item => item.id !== donor.id);
-            const summary = await reconcileCommittedPeer(donor.db, recipient.db, request, { empty: recipient.cache.empty,
-              donorId: donor.id, recipientId: recipient.id, recipientFresh: recipient.cache.fresh, reservation: reservations.get(recipient.id) });
-            if (!summary) continue;
+      const finishMaintenance = async (reason, summary = null, rejections = []) => {
+        decision(summary ? 'peer-synchronization' : 'no-op', reason, rejections);
+        sync.nextCheckAt = Date.now() + 60000;
+        if (summary || reason === 'already-current') noteRefreshSuccess();
+        await source.close();
+        return { ...(summary ?? { status: 'success', synchronizationOnly: true }),
+          synchronization: { ...getSynchronizationStatus(sync), sourceRequests: 0 } };
+      };
+      if (source === cachedReplay) {
+        // An interrupted publication may reuse its still-current acquisition,
+        // but never write another success run to an already-current target.
+        targets = targets.filter(id => !reachable.some(item => item.id === id &&
+          item.cache.sourceCheckId === cachedProof.id && item.cache.paginationVerified));
+        if (!targets.length) return finishMaintenance('already-current');
+        decision('staged-replay', 'validated-pending-acquisition');
+      } else if (fresh.length) {
+        if (reachable.length === 1) {
+          return finishMaintenance('fresh-peer-unavailable');
+        }
+        const same = fresh.length === reachable.length && fresh.every(item =>
+          item.cache.sourceCheckId === fresh[0].cache.sourceCheckId &&
+          item.cache.lastSuccessAt === fresh[0].cache.lastSuccessAt &&
+          item.cache.observations === fresh[0].cache.observations && item.cache.wbLastUpdated === fresh[0].cache.wbLastUpdated);
+        if (same && !options.recoveryReason) return finishMaintenance('already-current');
+        const rejections = [];
+        for (const donor of fresh) {
+          const recipient = reachable.find(item => item.id !== donor.id);
+          const result = await reconcileCommittedPeer(donor.db, recipient.db, request, { recipientStatus: recipient.cache,
+            donorId: donor.id, recipientId: recipient.id, reservation: reservations.get(recipient.id) });
+          if (result.summary) {
+            const summary = result.summary;
             sync.targets[recipient.id] = { state: 'current', lastSuccessAt: donor.cache.lastSuccessAt,
               observations: donor.cache.observations, vintage: donor.cache.wbLastUpdated, rowsUpserted: summary.rowsUpserted,
               rowsSkippedUnchanged: summary.rowsSkippedUnchanged, sourceRequests: 0 };
-            reconciled = true;
-            if (recipient.id === activeId) { peerSummary = summary; activeProgress = lastProgress; }
-            break;
+            if (recipient.id === activeId) activeProgress = lastProgress;
+            return finishMaintenance('committed-acquisition-reconciled', recipient.id === activeId ? summary :
+              { status: 'success', synchronizationOnly: true }, rejections);
           }
+          rejections.push({ donor: donor.id, recipient: recipient.id, reason: result.reason });
         }
-        if (reconciled) {
-          noteRefreshSuccess();
-          sync.nextCheckAt = Date.now() + 60000;
-          await source.close();
-          return { ...(peerSummary ?? { status: 'success', synchronizationOnly: true }), synchronization: { ...getSynchronizationStatus(sync), sourceRequests: 0 } };
+        // Catalog extras, scope extras or an interrupted copy will not be fixed
+        // by requesting the same source again. Keep serving and retry safely.
+        const deferred = rejections.find(item => ['RECIPIENT_CATALOG_INCOMPATIBLE','RECIPIENT_SCOPE_EXTRAS',
+          'PEER_PUBLICATION_INCOMPLETE'].includes(item.reason));
+        if (deferred) {
+          sync.targets[deferred.recipient] = { ...sync.targets[deferred.recipient], state: 'deferred', reason: deferred.reason };
+          options.onWarn?.({ message: `Peer synchronization deferred (${deferred.reason}).` });
+          return finishMaintenance('peer-reconciliation-deferred', null, rejections);
         }
-        // Content divergence, missing proof or an incompatible scope is an
-        // integrity recovery, not a TTL expiry. Validate the source anew.
+        // An early source acquisition requires an affirmative reason. An older
+        // private SQLite is handled by the delta replay above; an incompatible
+        // full source scope, invalid donor or divergent primary may require WDI.
+        const exception = rejections.find(item => item.reason !== 'DONOR_OLDER_THAN_RECIPIENT');
+        if (!exception) return finishMaintenance('peer-reconciliation-deferred', null, rejections);
+        sourceReason = `recovery:${exception.reason}`;
+        decision('source-acquisition', sourceReason, rejections);
+      } else {
+        sourceReason = reachable.every(item => item.cache.empty) ? 'initial-ingestion'
+          : reachable.some(item => !item.cache.empty && !item.cache.paginationVerified) ? 'recovery:SOURCE_EVIDENCE_UNVERIFIED' : 'ttl-expired';
+        decision('source-acquisition', sourceReason);
       }
-    }
+    } else decision('source-acquisition', sourceReason);
     // For a new shared acquisition, the first store must respect the vintage
     // already committed by any other reachable target. Otherwise a lagging
     // store can publish a cached older WDI release before its peer rejects it.
@@ -1273,7 +1338,8 @@ async function refreshSynchronized(options) {
           }
         }
         const summary = await refreshDatabase({ ...options, ...request, db: handle,
-          sourceReplay: source, vintageFloors, heldLock: reservations.get(id), databaseTarget: id, trigger: isActive ? options.trigger : 'sync' });
+          sourceReplay: source, vintageFloors, heldLock: reservations.get(id), databaseTarget: id,
+          sourceReason, sourceServingProvider: activeId, trigger: source.proof ? 'sync' : (options.trigger ?? 'manual') });
         if (isActive) { activeSummary = summary; activeProgress = lastProgress; }
         if (summary.status !== 'success') {
           retryNotBeforeMs = Math.max(retryNotBeforeMs, summary.timing?.retryNotBeforeMs ?? 0);
@@ -1321,6 +1387,7 @@ async function refreshSynchronized(options) {
       synchronization: { ...getSynchronizationStatus(sync), sourceRequests: source.requests - requestsAtStart } };
   } finally {
     for (const id of [...reservations.keys()]) await releaseReservation(id);
+    if (leaseStartedAt !== null && sync.decision) sync.decision.leaseHeldMs = Math.round(performance.now() - leaseStartedAt);
     for (const remote of opened.values()) { try { await remote.close?.(); } catch {} }
     // The serving database's status must not show the peer's run ID or
     // progress ledger. Peer state is reported in the synchronization block.
@@ -1392,6 +1459,7 @@ async function refreshDatabase(options = {}) {
   let dbLockHeld = false;
   let heartbeat = null;
   const trigger = options.trigger ?? 'manual';
+  let localSourceReason = options.sourceReason ?? (options.recoveryReason ? `recovery:${options.recoveryReason}` : trigger);
   const attemptStarted = performance.now();
   let sourceRequests = 0;
   let sourceHttpMs = 0;
@@ -1496,9 +1564,13 @@ async function refreshDatabase(options = {}) {
     // Single-store automatic callers also recheck the committed freshness
     // clock under the database lease. A competing instance may have completed
     // its check between the optimistic TTL read and this lock acquisition.
-    if (options.automatic && !options.sourceReplay && (await getCacheStatus(db, { ttlHours: options.ttlHours })).fresh) {
-      lastProgress = previousProgress;
-      return { status: 'success', synchronizationOnly: true, rowsUpserted: 0, sourceRequests: 0 };
+    if (options.automatic && !options.sourceReplay && !options.recoveryReason) {
+      const cache = await getCacheStatus(db, { ttlHours: options.ttlHours });
+      if (cache.fresh) {
+        lastProgress = previousProgress;
+        return { status: 'success', synchronizationOnly: true, rowsUpserted: 0, sourceRequests: 0 };
+      }
+      localSourceReason = cache.empty ? 'initial-ingestion' : cache.paginationVerified ? 'ttl-expired' : 'recovery:SOURCE_EVIDENCE_UNVERIFIED';
     }
 
     runId = await startFetchRun(db, {
@@ -1843,7 +1915,9 @@ async function refreshDatabase(options = {}) {
         return partialSummary;
       }
 
-      const sourceCheck = options.sourceReplay ? options.sourceReplay.evidence(perIndicator) : acquisitionProof(perIndicator, sourceRequests);
+      const origin = { servingProvider: options.sourceServingProvider ?? options.databaseTarget ?? null,
+        acquisitionTarget: options.databaseTarget ?? null, reason: localSourceReason };
+      const sourceCheck = options.sourceReplay ? options.sourceReplay.evidence(perIndicator, origin) : acquisitionProof(perIndicator, sourceRequests, origin);
       // Phase 8O — PUBLICATION: ONE short atomic transaction with DB writes
       // only. No World Bank fetch, no network wait, no idle gap between
       // statements: it opens, writes, and commits back-to-back, so Turso's
@@ -2107,7 +2181,7 @@ async function maybeRefreshOtherTarget(db, options, ttlHours, activeStatus) {
   if (!sync || sync.configured.size < 2 || !options.checkReplica) return { triggered: false, reason: 'fresh' };
   if (isRefreshInProgress() || sync.checking) return { triggered: false, reason: 'already-running' };
   if (sync.pending) {
-    if (Date.now() < sync.pending.dueAt) return { triggered: false, reason: 'sync-retry-scheduled' };
+    if (Date.now() < sync.pending.dueAt) { sync.decision = { mode: 'deferred', reason: 'sync-retry-scheduled' }; return { triggered: false, reason: 'sync-retry-scheduled' }; }
     refreshData({ db, sync, retryPending: true, automatic: true, ttlHours, trigger: 'ttl', onWarn: options.onWarn }).catch(() => {});
     return { triggered: true, reason: 'sync-retry' };
   }
@@ -2123,12 +2197,13 @@ async function maybeRefreshOtherTarget(db, options, ttlHours, activeStatus) {
     const status = await getCacheStatus(peer.db, { ttlHours });
     if (revision !== sync.revision || isRefreshInProgress()) return { triggered: false, reason: 'already-running' };
     sync.targets[other] = { ...sync.targets[other], state: status.refreshDue ? 'due' : 'current',
-      lastSuccessAt: status.lastSuccessAt, observations: status.observations };
+      lastSuccessAt: status.lastSuccessAt, observations: status.observations, rowsUpserted: 0, sourceRequests: 0 };
     const committedVintage = cache => cache.wbLastUpdated ?? (cache.lastRun?.status === 'success' ? cache.lastRun.wb_last_updated : null);
     const divergent = !status.refreshDue && (status.lastSuccessAt !== activeStatus.lastSuccessAt || status.sourceCheckId !== activeStatus.sourceCheckId ||
       !status.paginationVerified || !activeStatus.paginationVerified || status.observations !== activeStatus.observations ||
       (committedVintage(status) && committedVintage(activeStatus) && committedVintage(status) !== committedVintage(activeStatus)));
     if (!status.refreshDue && !divergent) {
+      sync.decision = { mode: 'no-op', reason: 'already-current' };
       sync.nextCheckAt = Date.now() + 60000;
       return { triggered: false, reason: 'fresh' };
     }
@@ -2157,6 +2232,7 @@ async function maybeRefreshOtherTarget(db, options, ttlHours, activeStatus) {
     return { triggered: true, reason: divergent ? 'replica-divergent' : 'replica-stale' };
   } catch (error) {
     if (revision !== sync.revision || isRefreshInProgress()) return { triggered: false, reason: 'already-running' };
+    sync.decision = { mode: 'deferred', reason: 'replica-unavailable' };
     sync.targets[other] = { ...sync.targets[other], state: 'failed', reason: error.code === 'SQLITE_PERSISTENCE_UNVERIFIED' ? error.code : 'TARGET_UNAVAILABLE' };
     options.onWarn?.({ message: `Synchronization to ${other} could not be started (${sync.targets[other].reason}); it will be retried.` });
     sync.pending = { ids: [other], request: { startYear: config.ingestStartYear, endYear: config.ingestEndYear,
@@ -2299,12 +2375,23 @@ export async function maybeAutoRefresh(db, options = {}) {
 export async function getCacheStatus(db, options = {}) {
   const ttlHours = Number(options.ttlHours ?? config.cacheTtlHours);
   const now = options.now ?? Date.now();
-  // Phase 7D-4: the two independent fetch_runs reads share one round trip
-  // (same values as the sequential version).
-  const [[lastSuccessRow], [lastRunRow]] = await batchGet(db, [
-    { sql: "SELECT * FROM fetch_runs WHERE status = 'success' ORDER BY id DESC LIMIT 1" },
-    { sql: 'SELECT * FROM fetch_runs ORDER BY id DESC LIMIT 1' },
-  ]);
+  // One read statement captures both records from the same snapshot. This
+  // retains a single remote round trip without opening a client-side SQLite
+  // batch transaction (which can contend at COMMIT with another process).
+  const runs = await queryAll(db, `
+    SELECT 'success' AS refresh_record, * FROM (
+      SELECT * FROM fetch_runs WHERE status = 'success' ORDER BY id DESC LIMIT 1
+    )
+    UNION ALL
+    SELECT 'attempt' AS refresh_record, * FROM (
+      SELECT * FROM fetch_runs ORDER BY id DESC LIMIT 1
+    )`);
+  let lastSuccessRow = null;
+  let lastRunRow = null;
+  for (const { refresh_record, ...run } of runs) {
+    if (refresh_record === 'success') lastSuccessRow = run;
+    else lastRunRow = run;
+  }
   const lastSuccessAt = successfulSourceCheckTime(lastSuccessRow);
   // Phase 7B: the observation count is metadata when derived (1 row read);
   // absent row falls back to the legacy COUNT(*) scan. TTL arithmetic is
@@ -2325,6 +2412,7 @@ export async function getCacheStatus(db, options = {}) {
     ttlHours > 0 &&
     ageHours < ttlHours;
 
+  const proof = paginationProof(lastSuccessRow);
   return {
     empty: observations === 0,
     observations,
@@ -2335,8 +2423,8 @@ export async function getCacheStatus(db, options = {}) {
     fresh,
     refreshDue: !fresh,
     lastRun: lastRunRow ?? null,
-    paginationVerified: Boolean(paginationProof(lastSuccessRow)),
-    sourceCheckId: paginationProof(lastSuccessRow)?.id ?? null,
+    paginationVerified: Boolean(proof),
+    sourceCheckId: proof?.id ?? null,
   };
 }
 

@@ -170,6 +170,29 @@ describe('status and audit freshness semantics', () => {
     cleanup();
   });
 
+  it('identifies an in-progress replay while the validated source remains within TTL', async () => {
+    stub = stubFetch([['/api/data-status', { ...STATUS, inProgress: true,
+      progress: { trigger: 'sync', stage: 'indicator:nominal_constant', metricKeys: ['nominal_current','nominal_constant'],
+        steps: [{ metricKey: 'nominal_current', status: 'unchanged' }] } }]]);
+    const { container, cleanup } = renderSection(<DataStatus />);
+    await flushReact(act);
+    expect(container.textContent).toContain('Peer synchronization in progress');
+    expect(container.textContent).toContain('Indicators reconciled: 1 / 2');
+    expect(container.textContent).toContain('within TTL');
+    cleanup();
+  });
+
+  it('uses a newer persisted run instead of an older process-local terminal replay ledger', async () => {
+    stub = stubFetch([['/api/data-status', { ...STATUS,
+      progress: { trigger: 'sync', runId: 5, stage: 'complete', metricKeys: ['nominal_current'], steps: [], summary: { status: 'success' } },
+      lastRefresh: { runId: 6, trigger: 'manual', status: 'success', summary: { status: 'success', trigger: 'manual', metricKeys: ['nominal_current'] } } }]]);
+    const { container, cleanup } = renderSection(<DataStatus />);
+    await flushReact(act);
+    expect(container.textContent).toContain('Last refresh completed successfully');
+    expect(container.textContent).not.toContain('Peer synchronization completed successfully');
+    cleanup();
+  });
+
   it('reports a missing validated source clock honestly', async () => {
     stub = stubFetch([['/api/data-status', { ...STATUS, lastSuccessAt: null, ageHours: null, refreshDue: true, fresh: false }]]);
     const { container, cleanup } = renderSection(<DataStatus />);
