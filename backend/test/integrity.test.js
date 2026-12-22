@@ -20,7 +20,7 @@ function statusOf(report, check) {
   return report.checks.find((c) => c.check === check)?.status ?? null;
 }
 
-test('clean database passes null/aggregate/orphan/duplicate/year/finite checks', async () => {
+test('clean observations pass economic checks but missing acquisition provenance fails G', async () => {
   // NOTE: seedEdgeCaseDb deliberately stores WLD/HIC aggregate observations
   // to prove query-level exclusion, so it is NOT clean for check B. Build a
   // production-like database holding only eligible observations instead.
@@ -54,7 +54,8 @@ test('clean database passes null/aggregate/orphan/duplicate/year/finite checks',
   for (const check of ['A.null_value', 'B.aggregate_typing', 'C.unknown_iso3', 'D.duplicate_observation', 'E.invalid_year', 'F.non_finite_value', 'F.raw_round_trip', 'J.metadata_consistency']) {
     assert.equal(statusOf(report, check), 'pass', check);
   }
-  assert.equal(report.passed, true);
+  assert.equal(statusOf(report, 'G.pagination_provenance'), 'fail');
+  assert.equal(report.passed, false);
 });
 
 test('partial indicator set fails H loudly instead of silently ranking a subset', async () => {

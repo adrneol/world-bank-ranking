@@ -158,6 +158,28 @@ describe('status and audit freshness semantics', () => {
     cleanup();
   });
 
+  it('distinguishes committed peer reconciliation from a new World Bank check', async () => {
+    stub = stubFetch([['/api/data-status', { ...STATUS, lastRefresh: { trigger: 'peer', status: 'success',
+      summary: { status: 'success', trigger: 'peer', timing: { sourceRequests: 0 }, sourceCheck: { checkedAt: STATUS.lastSuccessAt } } } }]]);
+    const { container, cleanup } = renderSection(<DataStatus />);
+    await flushReact(act);
+    expect(container.textContent).toContain('Peer synchronization completed successfully');
+    expect(container.textContent).toContain('20 reconciled');
+    expect(container.textContent).toContain('28 September 2026, 00:25 UTC');
+    expect(container.textContent).toContain('Source requests (including retries): 0');
+    cleanup();
+  });
+
+  it('reports a missing validated source clock honestly', async () => {
+    stub = stubFetch([['/api/data-status', { ...STATUS, lastSuccessAt: null, ageHours: null, refreshDue: true, fresh: false }]]);
+    const { container, cleanup } = renderSection(<DataStatus />);
+    await flushReact(act);
+    expect(container.textContent).toContain('validated source-check evidence unavailable');
+    expect(container.textContent).toContain('unknown · TTL 24 h · refresh due');
+    expect(container.textContent).not.toContain('the source was checked;');
+    cleanup();
+  });
+
   it('status timestamps do not move across re-renders', async () => {
     stub = stubFetch([['/api/data-status', STATUS]]);
     const first = renderSection(<DataStatus onRefreshed={() => {}} />);

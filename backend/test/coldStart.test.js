@@ -65,7 +65,7 @@ async function backdateLatestRun(db, hoursAgo) {
   const iso = new Date(Date.now() - hoursAgo * 3_600_000).toISOString();
   await queryRun(
     db,
-    'UPDATE fetch_runs SET started_at = ?, completed_at = ? WHERE id = (SELECT MAX(id) FROM fetch_runs)',
+    `UPDATE fetch_runs SET started_at = ?1, completed_at = ?2, progress_summary = CASE WHEN json_valid(progress_summary) THEN json_set(progress_summary, '$.sourceCheck.checkedAt', ?2) ELSE progress_summary END WHERE id = (SELECT MAX(id) FROM fetch_runs)`,
     [iso, iso],
   );
 }

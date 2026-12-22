@@ -7,6 +7,7 @@ How the application protects numerical correctness from World Bank response to r
 - **Canonical registry:** the 20 production indicator codes are frozen in `backend/src/config.js`; production refuses non-canonical substitution (see [Configuration Guide](../CONFIGURATION_GUIDE.md)).
 - **Source validation:** every World Bank payload envelope is structurally validated (incl. the API’s HTTP-200 error-envelope shape), pagination metadata (`page/pages/per_page/total/lastupdated`) must prove completeness per indicator, and row identity (country ISO3 × indicator × year) is checked before staging. Nulls are skipped as missing — never stored as 0; non-finite/invalid rows are counted and excluded; genuine zeros and negatives are stored with indicator-specific semantics.
 - **Universe:** `countries.is_aggregate` is computed centrally from World Bank metadata; aggregates may be stored (typed, auditable) but are **never ranked**. Blank-ISO3 and unknown-country rows are excluded with counters (`fetch_runs`, `ingest_year_stats` per year×metric).
+- **Acquisition and replay provenance:** the successful run persists one shared source-check identity and timestamp plus declared/received totals and declared/fetched pages for each requested indicator; actual per-target HTTP counters remain separate. `G.pagination_provenance` requires compatible evidence, including the original universe snapshot. Legacy replays with zero pagination/request counters cannot establish a source clock. A verified, scope-compatible committed peer may supply original evidence only after validating its current content and coverage; legacy direct-run evidence is retained at its original resolution. Otherwise a validated reacquisition is required.
 - **Vintage protection:** persisted per-indicator committed floors reject regressing candidates (one recheck, then refusal) so a stale upstream response cannot overwrite newer published data in either store.
 - **Atomic publication:** one transaction per store covering observation deltas (exact-diff only), metadata diffs, run/audit records and the derived `dataset_state` row — rollback restores the entire previous dataset. `content_version` increments exactly when content changed; integrity proof (`integrityVerifiedContentVersion`) is stamped only after the expensive battery passes for that generation.
 
@@ -16,8 +17,8 @@ Calculations read stored unrounded REAL values in bounded, parameterized queries
 
 ## Verification tooling
 
-- `npm run db:verify` — read-only per-store report (availability, observation count, vintage, generation, last economic write, lock state, latest run outcome). Exit 1 if any configured store is unavailable.
-- `npm run db:verify -- --compare` — full economic-content comparison of both stores: per-indicator row/value/vintage equality, SQLite-vs-Turso SHA-256 fingerprints, metadata equality, stability check across the scan. Exit 2 unless `verified && identical`.
+- `npm run db:verify` — read-only per-store report (availability, observation count, vintage, generation, last economic write, lock state, latest run outcome and pagination verification). Exit 1 if any configured store is unavailable.
+- `npm run db:verify -- --compare` — full economic-content comparison of both stores: per-indicator row/value/vintage equality, SQLite-vs-Turso SHA-256 fingerprints, metadata equality, content-generation stability check and a separate freshness stability observation across the scan. Exit 2 unless `verified && identical`.
 - `npm run db:snapshot -- --out <file>` — consistent `VACUUM INTO` snapshot + `PRAGMA quick_check` (never copy live WAL files by hand).
 - `GET /api/data-status`, `GET /api/integrity`, Audit workspace — serving-store freshness/generation/integrity without triggering refreshes.
 - Fixture tests (`backend/test`, `frontend/src/**/*.test.*`) recompute expectations from raw fixture observations — numerical regressions fail the suite (see [Testing](TESTING_AND_VALIDATION.md)).
@@ -25,6 +26,12 @@ Calculations read stored unrounded REAL values in bounded, parameterized queries
 ## Dated verification evidence (2026‑12‑20)
 
 A controlled live verification on 20 December 2026 (recorded in project history) found: local serving mode; both stores configured/available; **230,291 observations per store; 20 indicators; 460,582 rows compared; identical fingerprints; 0 differing indicators/vintages/metadata; successful unchanged refresh with 0 economic upserts; locks released**. This is **dated evidence about that dataset**, not a standing claim — re-run `db:verify -- --compare` for current truth. Note also: at that time the two stores’ generation numbers differed while content matched, which is correct behaviour (generations are per-store publish counters).
+
+## Dated Update 014 evidence (2026-12-22)
+
+The read-only production comparison checked 230,291 observations per store across all 20 indicators. The exact country, indicator, numeric, raw-decimal and source-vintage fingerprints matched. Turso's latest legacy replay had zero pages and requests, so `G.pagination_provenance` failed even while the other checks passed. Local SQLite's last direct check had valid counters. A separate read-only World Bank audit retrieved 351,120 source rows over 20 complete series. All 230,291 stored values, raw strings and vintage stamps matched the accepted source rows.
+
+On disposable consistent copies of the actual-size dataset, peer evidence repair wrote zero economic observations and kept the original source-check time. Empty SQLite reconstruction wrote 230,291 observations with zero source requests. New fixtures test direct and replay publication in both serving modes. These are controlled verification results. The hosted implementation requires deployment and observed maintenance before its repair can be confirmed in production.
 
 ## What verification cannot prove
 

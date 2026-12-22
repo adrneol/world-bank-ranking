@@ -691,7 +691,7 @@ test('15. older primary stays behind when catch-up cannot verify the fallback re
   try {
     // Age the primary a generation behind the fallback AND diverge one
     // stored value, so only a real catch-up refresh can reconcile.
-    await primary.execute({ sql: "UPDATE fetch_runs SET started_at = '2020-01-01T00:00:00.000Z', completed_at = '2020-01-01T00:00:10.000Z'", args: [] });
+    await primary.execute({ sql: "UPDATE fetch_runs SET started_at = '2020-01-01T00:00:00.000Z', completed_at = '2020-01-01T00:00:10.000Z', progress_summary = CASE WHEN json_valid(progress_summary) THEN json_set(progress_summary, '$.sourceCheck.checkedAt', '2020-01-01T00:00:10.000Z') ELSE progress_summary END", args: [] });
     await primary.execute({ sql: "UPDATE observations SET fetched_at = '2020-01-01T00:00:10.000Z'", args: [] });
     await fallback.execute({
       sql: 'UPDATE observations SET value = value + 1 WHERE rowid = (SELECT MIN(rowid) FROM observations)',
@@ -740,7 +740,7 @@ test('15b. identical content promotes with zero fetch and zero writes', async ()
   try {
     // Same stored content, only older retrieval stamps on the primary: the
     // fast path must promote with no World Bank fetch and no writes at all.
-    await primary.execute({ sql: "UPDATE fetch_runs SET started_at = '2020-01-01T00:00:00.000Z', completed_at = '2020-01-01T00:00:10.000Z'", args: [] });
+    await primary.execute({ sql: "UPDATE fetch_runs SET started_at = '2020-01-01T00:00:00.000Z', completed_at = '2020-01-01T00:00:10.000Z', progress_summary = CASE WHEN json_valid(progress_summary) THEN json_set(progress_summary, '$.sourceCheck.checkedAt', '2020-01-01T00:00:10.000Z') ELSE progress_summary END", args: [] });
     await primary.execute({ sql: "UPDATE observations SET fetched_at = '2020-01-01T00:00:10.000Z'", args: [] });
     const runsBefore = (await repository.listFetchRuns(primary, 100)).length;
     stub.reset();
@@ -1084,7 +1084,7 @@ test('8M-reconcile: failed catch-up backs off instead of hot-looping', async () 
   const previousReconcile = process.env.WB_RECOVERY_RECONCILE_COOLDOWN_MS;
   process.env.WB_RECOVERY_RECONCILE_COOLDOWN_MS = '0';
   const backdate = async (db) => {
-    await db.execute({ sql: "UPDATE fetch_runs SET started_at = '2020-01-01T00:00:00.000Z', completed_at = '2020-01-01T00:00:10.000Z'", args: [] });
+    await db.execute({ sql: "UPDATE fetch_runs SET started_at = '2020-01-01T00:00:00.000Z', completed_at = '2020-01-01T00:00:10.000Z', progress_summary = CASE WHEN json_valid(progress_summary) THEN json_set(progress_summary, '$.sourceCheck.checkedAt', '2020-01-01T00:00:10.000Z') ELSE progress_summary END", args: [] });
     await db.execute({ sql: "UPDATE observations SET fetched_at = '2020-01-01T00:00:10.000Z'", args: [] });
   };
   try {
@@ -1142,7 +1142,7 @@ test('8N-window: identical content advances one window across probes, then promo
   process.env.WB_RECOVERY_CONFIRM_MS = '400';
   resetRecoveryConfirmation();
   try {
-    await primary.execute({ sql: "UPDATE fetch_runs SET started_at = '2020-01-01T00:00:00.000Z', completed_at = '2020-01-01T00:00:10.000Z'", args: [] });
+    await primary.execute({ sql: "UPDATE fetch_runs SET started_at = '2020-01-01T00:00:00.000Z', completed_at = '2020-01-01T00:00:10.000Z', progress_summary = CASE WHEN json_valid(progress_summary) THEN json_set(progress_summary, '$.sourceCheck.checkedAt', '2020-01-01T00:00:10.000Z') ELSE progress_summary END", args: [] });
     await primary.execute({ sql: "UPDATE observations SET fetched_at = '2020-01-01T00:00:10.000Z'", args: [] });
     setActiveDbInfo({ provider: 'sqlite', isFallback: true, isDegraded: false, isProduction: true });
     const shared = { current: fallback, isFallback: true, isDegraded: false };
@@ -1195,7 +1195,7 @@ test('8N-window: diverged content resets the window instead of promoting', async
   process.env.WB_RECOVERY_RECONCILE_COOLDOWN_MS = '3600000';
   resetRecoveryConfirmation();
   try {
-    await primary.execute({ sql: "UPDATE fetch_runs SET started_at = '2020-01-01T00:00:00.000Z', completed_at = '2020-01-01T00:00:10.000Z'", args: [] });
+    await primary.execute({ sql: "UPDATE fetch_runs SET started_at = '2020-01-01T00:00:00.000Z', completed_at = '2020-01-01T00:00:10.000Z', progress_summary = CASE WHEN json_valid(progress_summary) THEN json_set(progress_summary, '$.sourceCheck.checkedAt', '2020-01-01T00:00:10.000Z') ELSE progress_summary END", args: [] });
     await primary.execute({ sql: "UPDATE observations SET fetched_at = '2020-01-01T00:00:10.000Z'", args: [] });
     // Diverge exactly one stored value so the fast path must refuse.
     await fallback.execute({

@@ -1039,14 +1039,8 @@ export async function getVintageForIndicatorYears(db, indicatorId, years) {
  * values and shape; absent row falls back to the legacy scans exactly.
  */
 export async function getDatasetFingerprint(db) {
-  // Phase 7D-4: the two fetch_runs reads share one round trip; the state
-  // row keeps its tolerant reader (legacy-DB fallbacks).
-  const [[lastSuccessRow], [latestRunRow]] = await batchGet(db, [
-    { sql: "SELECT MAX(completed_at) AS t FROM fetch_runs WHERE status = 'success'" },
-    { sql: "SELECT * FROM fetch_runs WHERE status = 'success' ORDER BY id DESC LIMIT 1" },
-  ]);
-  const lastSuccessAt = lastSuccessRow?.t ?? null;
-  const latestRun = latestRunRow ?? null;
+  const latestRun = await getLatestFetchRun(db);
+  const lastSuccessAt = successfulSourceCheckTime(latestRun);
   const state = await getDatasetState(db);
   if (state) {
     return {
@@ -1772,9 +1766,49 @@ export async function getLatestPersistedProgress(db) {
   }
 }
 
+/** Source-check time is shared by validated acquisitions; local run completion
+ * remains an independent audit event. Legacy records retain their own clock. */
+export function successfulSourceCheckTime(run) {
+  if (!run || run.status !== 'success') return null;
+  const summary = parseProgressSummary(run.progress_summary);
+  if (summary?.sourceCheck) return paginationProof(run)?.checkedAt ?? null;
+  // Historical shared replays recorded zero requests and no acquisition proof.
+  // Their completion time cannot establish a successful source check.
+  if (!paginationProof(run) && (run.rows_retrieved > 0 || run.trigger === 'sync' || summary?.timing?.sourceRequests === 0)) return null;
+  return run.completed_at ?? null;
+}
+
+/** The original counters describe HTTP performed by this target. Replay proof
+ * describes the actual acquisition and must cover every requested series. */
+export function paginationProof(run) {
+  if (!run?.universe_snapshot || run.status !== 'success') return null;
+  try {
+    const snapshot = JSON.parse(run.universe_snapshot);
+    if (!Array.isArray(snapshot.eligibleIds) || !Array.isArray(snapshot.aggregateIds)) return null;
+  } catch { return null; }
+  const proof = parseProgressSummary(run.progress_summary)?.sourceCheck;
+  if (!proof) return run.pages_fetched > 0 && run.requests >= run.pages_fetched && Number.isFinite(Date.parse(run.completed_at))
+    ? { kind: 'legacy', checkedAt: run.completed_at, id: `legacy:${run.completed_at}:${run.id}`,
+      pagesFetched: run.pages_fetched, requests: run.requests, sourceRequests: parseProgressSummary(run.progress_summary)?.timing?.sourceRequests ?? null } : null;
+  if (!Number.isFinite(Date.parse(proof.checkedAt)) || !(proof.pagesFetched > 0) || !(proof.requests > 0)) return null;
+  if (proof.kind === 'legacy') {
+    const peer = parseProgressSummary(run.progress_summary)?.peer;
+    return ['sqlite','turso'].includes(peer?.provider) && Number.isInteger(peer?.runId) ? proof : null;
+  }
+  if (proof.kind !== 'acquisition' || typeof proof.id !== 'string' || !proof.id || proof.requests < proof.pagesFetched) return null;
+  const codes = String(run.indicators ?? '').split(',').filter(Boolean).sort();
+  const series = proof.series;
+  if (!Array.isArray(series) || !codes.length || !series.every(item => item && typeof item.code === 'string') ||
+      JSON.stringify(series.map(item => item.code).sort()) !== JSON.stringify(codes)) return null;
+  if (!series.every(item => item.pagesFetched > 0 && item.pagesFetched === item.declaredPages &&
+      Number.isInteger(item.declaredTotal) && item.declaredTotal === item.receivedRows)) return null;
+  if (series.reduce((sum, item) => sum + item.pagesFetched, 0) !== proof.pagesFetched ||
+      series.reduce((sum, item) => sum + item.receivedRows, 0) !== run.rows_retrieved) return null;
+  return proof;
+}
+
 export async function getLastSuccessfulFetchTime(db) {
-  const row = await queryGet(db, "SELECT MAX(completed_at) AS t FROM fetch_runs WHERE status = 'success'");
-  return row?.t ?? null;
+  return successfulSourceCheckTime(await getLatestFetchRun(db));
 }
 
 // ============================================================

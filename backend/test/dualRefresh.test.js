@@ -55,7 +55,7 @@ async function waitIdle() {
 }
 async function runCount(db) { return Number((await db.execute('SELECT COUNT(*) AS n FROM fetch_runs')).rows[0].n); }
 async function backdate(db) {
-  await db.execute({ sql: "UPDATE fetch_runs SET completed_at=? WHERE status='success'", args: [new Date(Date.now()-48*3600000).toISOString()] });
+  await db.execute({ sql: "UPDATE fetch_runs SET completed_at=?1, progress_summary=CASE WHEN json_valid(progress_summary) THEN json_set(progress_summary, '$.sourceCheck.checkedAt', ?1) ELSE progress_summary END WHERE status='success'", args: [new Date(Date.now()-48*3600000).toISOString()] });
 }
 
 test('SQLite serving mode acquires once and commits each store separately', async () => {
@@ -281,28 +281,126 @@ test('peer publish failure preserves its old generation, then replays only faile
   } finally { await f.close(); }
 });
 
-test('a stale peer shares a newly acquired source revision with the fresh serving store', async () => {
+test('an equal stale peer inherits the validated source check without acquiring or changing observations', async () => {
   const f=await pair();
   try {
     stub.reset(); await ingest.refreshData({db:f.sqlite,sync:f.sync});
     await backdate(f.turso);
     const previous=(await ingest.getCacheStatus(f.sqlite)).lastSuccessAt;
     const oldRows=await values(f.sqlite);
-    const previousRequests=stub.requestCount();
-    transform=(key,rows)=>key!=='nominal_current'?rows:rows.map(row=>row.countryiso3code==='IND'&&Number(row.date)===2025&&row.value!=null?{...row,value:Number(row.value)+42}:row);
+    const oldState = await repository.getDatasetState(f.turso);
     stub.reset();
     const decision=await ingest.maybeAutoRefresh(f.sqlite,{sync:f.sync,checkReplica:true});
     assert.equal(decision.reason,'replica-stale');
     await waitIdle();
-    assert.ok((await ingest.getCacheStatus(f.sqlite)).lastSuccessAt>previous);
-    assert.ok((await ingest.getCacheStatus(f.turso)).fresh);
-    assert.equal(stub.requestCount(),previousRequests);
-    assert.equal(await runCount(f.sqlite),2);
+    assert.equal((await ingest.getCacheStatus(f.sqlite)).lastSuccessAt,previous);
+    assert.equal((await ingest.getCacheStatus(f.turso)).lastSuccessAt,previous);
+    assert.equal(stub.requestCount(),0);
+    assert.equal(await runCount(f.sqlite),1);
     assert.equal(await runCount(f.turso),2);
-    assert.equal(f.sync.targets.turso.rowsUpserted,1);
-    assert.equal(f.sync.targets.sqlite.rowsUpserted,1);
-    assert.notDeepEqual(await values(f.sqlite),oldRows);
+    assert.equal(f.sync.targets.turso.rowsUpserted,0);
+    assert.deepEqual(await repository.getDatasetState(f.turso),oldState);
+    assert.deepEqual(await values(f.sqlite),oldRows);
     assert.deepEqual(await values(f.sqlite),await values(f.turso));
+    console.log(JSON.stringify({scenario:'equal stale peer', sourceRequests:stub.requestCount(), economicWrites:0}));
+  } finally { await f.close(); }
+});
+
+test('full shared acquisition retains pagination proof and one source clock in both modes', async () => {
+  const f=await pair();
+  const { runIntegrityChecks } = await import('../src/services/integrity.js');
+  try {
+    for (const db of [f.sqlite,f.turso]) {
+      stub.reset();
+      const result=await ingest.refreshData({db,sync:f.sync});
+      assert.equal(stub.requestCount(),41);
+      assert.equal(result.synchronization.sourceRequests,41);
+      const caches=await Promise.all([f.sqlite,f.turso].map(handle=>ingest.getCacheStatus(handle)));
+      assert.equal(caches[0].lastSuccessAt,caches[1].lastSuccessAt);
+      assert.equal(caches[0].sourceCheckId,caches[1].sourceCheckId);
+      for (const handle of [f.sqlite,f.turso]) {
+        const report=await runIntegrityChecks(handle);
+        assert.equal(report.passed,true,JSON.stringify(report.checks.filter(check=>check.status==='fail')));
+        const run=await repository.getLatestFetchRun(handle);
+        assert.equal(repository.paginationProof(run).series.length,20);
+        if (db!==handle) assert.equal(run.requests,0);
+      }
+      if (db===f.turso) assert.equal(result.rowsUpserted,0);
+    }
+    stub.reset();
+    const result=await ingest.refreshData({db:f.sqlite,sync:f.sync,automatic:true,trigger:'ttl'});
+    assert.equal(result.synchronization.sourceRequests,0,'freshness rechecked under leases');
+    assert.equal(stub.requestCount(),0);
+  } finally { await f.close(); }
+});
+
+test('legacy replay provenance failure is repaired from equal validated peer after restart', async () => {
+  const f=await pair();
+  const { runIntegrityChecks } = await import('../src/services/integrity.js');
+  try {
+    await ingest.refreshData({db:f.sqlite,sync:f.sync});
+    const previous=(await ingest.getCacheStatus(f.sqlite)).lastSuccessAt;
+    await f.turso.execute("UPDATE fetch_runs SET progress_summary=json_set(progress_summary,'$.sourceCheck.series',json('[null]')) WHERE status='success'");
+    assert.equal((await runIntegrityChecks(f.turso)).passed,false,'malformed proof fails without throwing');
+    assert.equal((await ingest.getCacheStatus(f.turso)).lastSuccessAt,null);
+    await f.turso.execute("UPDATE fetch_runs SET progress_summary=json_remove(progress_summary,'$.sourceCheck') WHERE status='success'");
+    const before=await repository.getDatasetState(f.turso);
+    const failure=(await runIntegrityChecks(f.turso)).checks.find(check=>check.check==='G.pagination_provenance');
+    assert.equal(failure.status,'fail');
+    assert.equal((await ingest.getCacheStatus(f.turso)).lastSuccessAt,null);
+    await ingest.closeRefreshSynchronization(f.sync);
+    f.sync.nextCheckAt=0;
+    stub.reset();
+    await ingest.maybeAutoRefresh(f.turso,{sync:f.sync,checkReplica:true});
+    await waitIdle();
+    assert.equal(stub.requestCount(),0);
+    assert.equal((await runIntegrityChecks(f.turso)).passed,true);
+    assert.equal((await ingest.getCacheStatus(f.turso)).lastSuccessAt,previous);
+    assert.deepEqual(await repository.getDatasetState(f.turso),before);
+    assert.deepEqual(await values(f.sqlite),await values(f.turso));
+    console.log(JSON.stringify({scenario:'legacy evidence repair', sourceRequests:stub.requestCount(), economicWrites:0}));
+  } finally { await f.close(); }
+});
+
+test('fresh validated Turso reconstructs an empty SQLite after cold wake', async () => {
+  const f=await pair();
+  const { runIntegrityChecks } = await import('../src/services/integrity.js');
+  try {
+    await ingest.refreshData({db:f.turso});
+    const old=await ingest.getCacheStatus(f.turso);
+    const start=performance.now(); stub.reset();
+    await ingest.maybeAutoRefresh(f.turso,{sync:f.sync,checkReplica:true});
+    await waitIdle();
+    assert.equal(stub.requestCount(),0);
+    assert.equal(await runCount(f.turso),1);
+    assert.equal((await ingest.getCacheStatus(f.sqlite)).lastSuccessAt,old.lastSuccessAt);
+    assert.equal((await runIntegrityChecks(f.sqlite)).passed,true);
+    assert.deepEqual(await values(f.sqlite),await values(f.turso));
+    const rebuilt=await repository.getLatestFetchRun(f.sqlite);
+    assert.equal(rebuilt.trigger,'peer');
+    assert.equal(rebuilt.rows_upserted,old.observations);
+    console.log(JSON.stringify({scenario:'empty peer reconstruction',sourceRequests:stub.requestCount(),economicWrites:rebuilt.rows_upserted,elapsedMs:Math.round(performance.now()-start)}));
+  } finally { await f.close(); }
+});
+
+test('a stale SQLite with revised observations catches up from fresh Turso using a delta', async () => {
+  const f=await pair();
+  try {
+    await ingest.refreshData({db:f.sqlite,sync:f.sync});
+    await backdate(f.sqlite);
+    transform=(key,rows)=>key!=='nominal_current'?rows:rows.map(row=>row.countryiso3code==='IND' && Number(row.date)===2025 && row.value!=null?{...row,value:Number(row.value)+42}:row);
+    await ingest.refreshData({db:f.turso});
+    const old=(await ingest.getCacheStatus(f.turso)).lastSuccessAt;
+    const previousState=await repository.getDatasetState(f.sqlite);
+    stub.reset();
+    await ingest.maybeAutoRefresh(f.sqlite,{sync:f.sync,checkReplica:true});
+    await waitIdle();
+    assert.equal(stub.requestCount(),0);
+    assert.equal((await ingest.getCacheStatus(f.sqlite)).lastSuccessAt,old);
+    assert.equal((await repository.getLatestFetchRun(f.sqlite)).rows_upserted,1);
+    assert.equal((await repository.getDatasetState(f.sqlite)).contentVersion,previousState.contentVersion+1);
+    assert.deepEqual(await values(f.sqlite),await values(f.turso));
+    console.log(JSON.stringify({scenario:'stale divergent SQLite',sourceRequests:stub.requestCount(),economicWrites:1}));
   } finally { await f.close(); }
 });
 

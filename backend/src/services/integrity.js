@@ -33,6 +33,7 @@
 
 import { ALL_METRIC_KEYS, METRICS, PRODUCTION_METRIC_KEYS, assertRegistryIntegrity } from '../config.js';
 import { batchGet, queryAll, queryGet } from '../db/driver.js';
+import { paginationProof } from '../db/repository.js';
 
 const EXPECTED_CODES = Object.freeze(PRODUCTION_METRIC_KEYS.map((k) => METRICS[k].indicatorCode).sort());
 const EXPECTED_METRIC_KEYS = Object.freeze([...PRODUCTION_METRIC_KEYS].sort());
@@ -284,18 +285,19 @@ export async function runMetadataIntegrityChecks(db) {
 
   // G. Latest successful run must record pagination/provenance counters.
   if (!latest) {
-    checks.push(result('G.pagination_provenance', true, { note: 'no successful run yet (empty database)' }));
+    const populated = Boolean(await queryGet(db, 'SELECT 1 AS present FROM observations LIMIT 1'));
+    checks.push(result('G.pagination_provenance', !populated, { note: populated
+      ? 'observations exist without successful acquisition evidence' : 'no successful run yet (empty database)' }));
   } else {
-    const ok =
-      (latest.pages_fetched ?? 0) > 0 &&
-      (latest.requests ?? 0) > 0 &&
-      latest.universe_snapshot !== null;
+    const proof = paginationProof(latest);
+    const ok = Boolean(proof);
     checks.push(
       result('G.pagination_provenance', ok, {
         runId: latest.id,
         pagesFetched: latest.pages_fetched,
         requests: latest.requests,
         hasUniverseSnapshot: latest.universe_snapshot !== null,
+        ...(proof ? { acquisition: proof.kind, validatedPages: proof.pagesFetched, acquisitionRequests: proof.kind === 'legacy' ? proof.sourceRequests : proof.requests } : {}),
       }),
     );
   }

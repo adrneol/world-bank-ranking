@@ -47,7 +47,7 @@ async function runCount(db) {
 async function backdateLatestRun(db, hoursAgo) {
   const { queryRun } = await import('../src/db/driver.js');
   const iso = new Date(Date.now() - hoursAgo * 3_600_000).toISOString();
-  await queryRun(db, 'UPDATE fetch_runs SET started_at = ?, completed_at = ? WHERE id = (SELECT MAX(id) FROM fetch_runs)', [iso, iso]);
+  await queryRun(db, `UPDATE fetch_runs SET started_at = ?1, completed_at = ?2, progress_summary = CASE WHEN json_valid(progress_summary) THEN json_set(progress_summary, '$.sourceCheck.checkedAt', ?2) ELSE progress_summary END WHERE id = (SELECT MAX(id) FROM fetch_runs)`, [iso, iso]);
 }
 
 async function serve(db) {
@@ -202,7 +202,7 @@ test('d. failed refresh preserves old data and backs off automatically', async (
   // the seed success recent would (correctly) count as fresh.
   stub.failNext({ status: 500, times: 200, body: 'down' });
   const oldIso = new Date(Date.now() - 48 * 3_600_000).toISOString();
-  await queryRun(db, 'UPDATE fetch_runs SET started_at = ?, completed_at = ?', [oldIso, oldIso]);
+  await queryRun(db, `UPDATE fetch_runs SET started_at = ?1, completed_at = ?2, progress_summary = CASE WHEN json_valid(progress_summary) THEN json_set(progress_summary, '$.sourceCheck.checkedAt', ?2) ELSE progress_summary END`, [oldIso, oldIso]);
   const before = await runCount(db);
   const api = await serve(db);
   try {
@@ -293,4 +293,19 @@ test('f. empty database ingests on demand via ensureDataPresent', async () => {
   assert.equal(again.ingested, false, 'non-empty database is left alone');
 
   db.close();
+});
+
+// Simulate another process committing between the initial TTL decision and lease acquisition.
+test('automatic acquisition rechecks a fresh source clock under the single-store lease', async () => {
+  const { createMemoryDb } = await import('../src/db/index.js');
+  const { refreshData } = await import('../src/wb/ingest.js');
+  const db=await createMemoryDb();
+  try {
+    await seedViaStub(db);
+    const before=await runCount(db);stub.reset();
+    const result=await refreshData({db,automatic:true,trigger:'ttl'});
+    assert.equal(result.sourceRequests,0);
+    assert.equal(stub.requestCount(),0);
+    assert.equal(await runCount(db),before);
+  } finally {db.close();}
 });

@@ -34,15 +34,18 @@ sequenceDiagram
   UI->>UI: render only (charts/tables format presentation-only)
 ```
 
-Public aliases `/api/public/*` reuse the same handlers when `PUBLIC_READ_API_ENABLED=1`; passive GETs never trigger ingestion. Ordinary GETs never refresh — synchronization belongs to startup/maintenance/manual refresh only.
+Public aliases `/api/public/*` reuse the same handlers when `PUBLIC_READ_API_ENABLED=1`. Passive and signed GETs do not trigger ingestion. The existing direct allowlisted GET fallback checks the same TTL and lock guards when the serving cache is due; synchronization belongs to controlled maintenance or refresh.
 
 ## 3. World Bank refresh lifecycle
 
 ```mermaid
 flowchart TD
-  T[Startup check / maintenance tick<br/>or POST /api/data/refresh] --> L{Refresh lock free?<br/>refresh_locks single row}
+  T[Startup check / maintenance tick<br/>or POST /api/data/refresh] --> L{Acquire refresh leases<br/>shared Turso first}
   L -->|held| X[409 / defer with persisted retry state]
-  L -->|free| S[Acquire shared source:<br/>country metadata + 20 indicators,<br/>complete pagination per indicator]
+  L -->|free| D{Automatic and fresh<br/>validated peer available?}
+  D -->|yes| Q[Reconcile verified peer evidence<br/>or reconstruct eligible SQLite]
+  D -->|source due / manual / recovery required| S[Acquire shared source:<br/>country metadata + requested indicators,<br/>complete pagination per indicator]
+  Q --> C
   S --> V{Vintage guard:<br/>not older than committed floor?}
   V -->|older| R[Recheck once per indicator;<br/>persistent older = reject, both stores]
   V -->|valid| C[Compare staged rows vs each store<br/>in read transactions]
@@ -56,17 +59,17 @@ Source acquisition window is bounded (≥10 minutes or three full retry budgets,
 
 ## 4. Coordinated dual-database refresh
 
-When both stores are configured, eligible and reachable, **one** validated acquisition is shared. Each store publishes independently (separate atomic delta transactions, separate committed check timestamps). A failed target replays its valid staged candidate later without re-fetching. A fresh store with divergent counts/vintages receives one reconciliatory source check. Production Turso deployments require a verified persistent SQLite directory by default. With `ALLOW_EPHEMERAL_SQLITE_FALLBACK=true` and no declared directory, temporary SQLite is eligible for maintenance while the process runs. Storage eligibility follows configured primary mode and is independent of the currently serving provider.
+When both stores are configured, eligible and reachable, **one** validated acquisition is shared. Each store publishes independently (separate atomic delta transactions, attempt timestamps and generations). All successful publications of one acquisition carry the same validated source-check timestamp and pagination evidence. The shared Turso lease is held through the coordinated operation, with an automatic freshness recheck after acquisition of leases. A failed target replays its valid staged candidate later without re-fetching, or reconciles from a scope-compatible validated peer. A divergent Turso primary or insufficient evidence can require one validated recovery acquisition. Production Turso deployments require a verified persistent SQLite directory by default. With `ALLOW_EPHEMERAL_SQLITE_FALLBACK=true` and no declared directory, temporary SQLite is eligible for maintenance while the process runs. Storage eligibility follows configured primary mode and is independent of the currently serving provider.
 
 ```mermaid
 flowchart LR
-  A[One validated acquisition] --> B[Turso candidate]
+  A[Validated source acquisition<br/>or eligible committed peer evidence] --> B[Turso candidate]
   A --> C[SQLite candidate]
   B --> D[Turso atomic delta publish<br/>own run record + generation]
   C --> E[SQLite atomic delta publish<br/>own run record + generation]
   D --> F{Compare fingerprints}
   E --> F
-  F -->|identical| G[Synchronized: generations may still differ]
+  F -->|identical| G[Synchronized source-check evidence<br/>local generations may differ]
   F -->|differ| H[Reconciliatory check next cycle]
 ```
 

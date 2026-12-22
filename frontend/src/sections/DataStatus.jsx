@@ -118,6 +118,9 @@ export default function DataStatus({ onRefreshed, observedStatus }) {
     data?.lastRefresh?.summary && typeof data.lastRefresh.summary === 'object'
       ? data.lastRefresh.summary
       : null;
+  const persistedPeerSync = data?.lastRefresh?.trigger === 'peer' ||
+    (persistedSummary?.sourceCheck && persistedSummary?.timing?.sourceRequests === 0);
+  const peerSync = polling ? data?.progress?.trigger === 'peer' : Boolean(persistedPeerSync);
   const persistedKeys = Array.isArray(persistedSummary?.metricKeys) ? persistedSummary.metricKeys : [];
   // Prefer live while a run is active or when it holds the only terminal
   // record; otherwise the persisted snapshot (identical content, durable).
@@ -163,7 +166,7 @@ export default function DataStatus({ onRefreshed, observedStatus }) {
     const checked =
       outcomeCounts.checked ?? (total !== null ? Math.max(0, total - notAttempted) : null);
     const parts = [];
-    if (checked !== null && checked !== undefined) parts.push(`${checked} checked`);
+    if (checked !== null && checked !== undefined) parts.push(`${checked} ${peerSync ? 'reconciled' : 'checked'}`);
     if (outcomeCounts.updated !== undefined) parts.push(`${outcomeCounts.updated} changed`);
     if (outcomeCounts.unchanged !== undefined) parts.push(`${outcomeCounts.unchanged} unchanged`);
     if (outcomeCounts.failed !== undefined) parts.push(`${outcomeCounts.failed} failed`);
@@ -327,7 +330,7 @@ export default function DataStatus({ onRefreshed, observedStatus }) {
               <dt>Last successful World Bank check (UTC)</dt>
               <dd>
                 {data.lastSuccessAt ? (formatUtcDateTime(data.lastSuccessAt) ?? data.lastSuccessAt) : '—'}
-                <span className="muted"> (the source was checked; the check may have found no changes)</span>
+                <span className="muted">{data.lastSuccessAt ? ' (the source was checked; the check may have found no changes)' : ' (validated source-check evidence unavailable)'}</span>
               </dd>
             </div>
             <div>
@@ -389,7 +392,7 @@ export default function DataStatus({ onRefreshed, observedStatus }) {
             </p>
           ) : refreshState.running || inProgress ? (
             <p className="status status-loading" role="status">
-              Refresh in progress{data.progress?.stage ? ` — ${data.progress.stage}` : ''}. Current data remain
+              {peerSync ? 'Peer synchronization in progress' : 'Refresh in progress'}{data.progress?.stage ? ` — ${data.progress.stage}` : ''}. Current data remain
               available below; duplicate refreshes are blocked.
               {data.progress?.sourceRetry ? <> World Bank source retry {data.progress.sourceRetry.attempt} of {data.progress.sourceRetry.maxRetries}{data.progress.sourceRetry.reason==='source_timeout' ? ' after a source timeout' : ' after temporary source unavailability'}.</> : null}
             </p>
@@ -415,7 +418,7 @@ export default function DataStatus({ onRefreshed, observedStatus }) {
                 </p>
               ) : polling ? (
                 <p>
-                  Refresh in progress
+                  {peerSync ? 'Peer synchronization in progress' : 'Refresh in progress'}
                   {refreshStartedAt ? (
                     <>
                       <br />
@@ -431,7 +434,7 @@ export default function DataStatus({ onRefreshed, observedStatus }) {
                 </p>
               ) : refreshCompletedOk ? (
                 <p className="refresh-outcome" role="status">
-                  Last refresh completed successfully
+                  {peerSync ? 'Peer synchronization completed successfully' : 'Last refresh completed successfully'}
                 </p>
               ) : refreshRolledBack ? (
                 <p className="status status-error" role="alert">
@@ -445,7 +448,7 @@ export default function DataStatus({ onRefreshed, observedStatus }) {
               {!showRecoveryCalm ? (
                 <>
                   {polling || !refreshOutcomeText ? <p className="refresh-count">
-                    Indicators checked: {doneCount} / {activeKeys.length}
+                    {peerSync ? 'Indicators reconciled' : 'Indicators checked'}: {doneCount} / {activeKeys.length}
                   </p> : null}
                   {polling && activeKeys.length ? <progress aria-label="Indicator checks completed" value={doneCount} max={activeKeys.length}>
                     {doneCount} / {activeKeys.length}

@@ -588,7 +588,9 @@ async function runPrimaryRecovery(
     }
     lastReconcileAttemptAt = Date.now();
     try {
-      const summary = await refreshData({ db: candidate, trigger: 'recovery', preserveObservationKeys: true, onWarn });
+      shared.refreshSync?.remember?.(candidate, 'turso');
+      const summary = await refreshData({ db: candidate, trigger: 'recovery', preserveObservationKeys: true,
+        sync: shared.refreshSync, onWarn });
       if (summary?.status !== 'success') return { recovered: false, reason: 'reconcile-failed' };
     } catch {
       onWarn?.({ message: 'Primary catch-up refresh failed; staying on fallback.' });
@@ -2345,7 +2347,7 @@ export function createApp({ db = null, autoRefresh = null, shared = null } = {})
       // Authoritative upstream World Bank vintage: MAX(wb_last_updated)
       // across stored observations (each row carries the WDI `lastupdated`
       // from its own retrieval). Distinct from lastSuccessAt below, which
-      // is the LOCAL retrieval timestamp. Additive, read-only, derived —
+      // is the validated source-check timestamp. Additive, read-only, derived —
       // no ingestion semantics involved.
       wbLastUpdated: capturedState ? capturedState.maxWbLastUpdated : await getMaxWbLastUpdated(h),
       // LAST SUCCESSFUL CHECK vs LAST ACTUAL DATA WRITE.

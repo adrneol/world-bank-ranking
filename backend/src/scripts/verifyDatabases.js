@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { createClient } from '@libsql/client';
 import config from '../config.js';
 import { createConfiguredTursoHandle, persistentLocalStorageAvailable, resolveDbMode } from '../db/index.js';
-import { compareDatasetContent, getDatasetState, refreshRunOutcome, refreshLockStatus } from '../db/repository.js';
+import { compareDatasetContent, getDatasetState, refreshRunOutcome, refreshLockStatus, parseProgressSummary } from '../db/repository.js';
 import { getCacheStatus } from '../wb/ingest.js';
 
 const compare = process.argv.includes('--compare');
@@ -34,10 +34,12 @@ for (const provider of ['sqlite', 'turso']) {
     states[provider] = state;
     report.stores[provider] = { configured: true, available: true, observations: cache.observations,
       vintage: cache.wbLastUpdated, lastSuccessAt: cache.lastSuccessAt, fresh: cache.fresh, ttlHours: cache.ttlHours,
+      paginationVerified: cache.paginationVerified, sourceCheckId: cache.sourceCheckId,
       generation: state?.contentVersion ?? null, lastEconomicWriteAt: state?.maxFetchedAt ?? null,
       refreshLock: { locked: Boolean(lock?.locked), runId: lock?.runId ?? null },
       latestRun: cache.lastRun ? { id: cache.lastRun.id, trigger: cache.lastRun.trigger, outcome: refreshRunOutcome(cache.lastRun),
-        completedAt: cache.lastRun.completed_at } : null };
+        completedAt: cache.lastRun.completed_at, requests: cache.lastRun.requests, pagesFetched: cache.lastRun.pages_fetched,
+        sourceRequests: parseProgressSummary(cache.lastRun.progress_summary)?.timing?.sourceRequests ?? null } : null };
   } catch (error) {
     report.stores[provider] = { configured: true, available: false, reason: error.code ?? error.name };
   }
@@ -48,13 +50,17 @@ try {
     if (!report.stores.sqlite?.available || !report.stores.turso?.available) {
       report.comparison = { verified: false, reason: 'Both configured stores must be readable' };
     } else {
-      const { equivalence, after } = await bounded(async () => ({
+      const { equivalence, after, afterCache } = await bounded(async () => ({
         equivalence: await compareDatasetContent(handles.sqlite, handles.turso, { compareVintages: true }),
         after: await Promise.all([getDatasetState(handles.sqlite), getDatasetState(handles.turso)]),
+        afterCache: await Promise.all([getCacheStatus(handles.sqlite), getCacheStatus(handles.turso)]),
       }), 300_000);
       const stable = ['sqlite', 'turso'].every((provider, i) => states[provider] && after[i] &&
         states[provider].contentVersion === after[i].contentVersion && states[provider].updatedRunId === after[i].updatedRunId);
-      report.comparison = { ...equivalence, verified: stable };
+      const freshnessStable = ['sqlite','turso'].every((provider, i) =>
+        report.stores[provider].lastSuccessAt === afterCache[i].lastSuccessAt &&
+        report.stores[provider].sourceCheckId === afterCache[i].sourceCheckId);
+      report.comparison = { ...equivalence, verified: stable, freshnessStable };
       if (!stable) report.comparison.reason = 'Published state changed or could not be established during comparison';
     }
   }

@@ -10,6 +10,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { pathToFileURL } from 'node:url';
+import { createClient } from '@libsql/client';
 import { setTimeout as delay } from 'node:timers/promises';
 import { startStubWorldBank } from './helpers/stubWorldBank.js';
 
@@ -151,9 +152,9 @@ test('cold boot, temporary peer reconstruction, failover, recovery and filesyste
       const response = await fetch(backend.base + '/api/data-status?readOnly=1');
       if (!response.ok) return false;
       const status = await response.json();
-      return status.lastRefresh?.rowsUpserted === 0 && !status.inProgress && !status.lock?.locked;
+      return !status.inProgress && !status.lock?.locked;
     });
-    assert.equal(stub.requestCount(), requests, 'one shared source acquisition rebuilds peer');
+    assert.equal(stub.requestCount(), 0, 'validated primary rebuilds peer without source acquisition');
     const years = await fetch(backend.base + '/api/years?readOnly=1');
     assert.equal(years.status, 200);
     await backend.stop(); backend = null;
@@ -250,7 +251,9 @@ test('cold boot, temporary peer reconstruction, failover, recovery and filesyste
       const response = await fetch(backend.base + '/api/data-status?readOnly=1');
       if (!response.ok) return false;
       const status = await response.json();
-      return fs.existsSync(resetFile) && status.lastRefresh?.rowsUpserted === 0 && !status.inProgress && !status.lock?.locked;
+      if (!fs.existsSync(resetFile) || status.inProgress || status.lock?.locked) return false;
+      const handle = createClient({url:pathToFileURL(resetFile).href});
+      try { return (await getCacheStatus(handle)).fresh; } catch { return false; } finally { handle.close(); }
     }, 180000);
     await backend.stop(); backend = null;
     const rebuilt = spawnSync(process.execPath, ['src/scripts/verifyDatabases.js', '--compare'], {
@@ -261,8 +264,8 @@ test('cold boot, temporary peer reconstruction, failover, recovery and filesyste
     assert.equal(rebuiltReport.stores.sqlite.fresh, true);
     assert.equal(rebuiltReport.comparison.identical, true);
     assert.equal(rebuiltReport.persistentSqliteLocationVerified, false);
-    assert.equal(stub.requestCount(), requests);
-    console.log(JSON.stringify({ scenario: 'cold peer rebuild', sourceRequests: requests, primaryEconomicUpserts: 0,
+    assert.equal(stub.requestCount(), 0);
+    console.log(JSON.stringify({ scenario: 'cold peer rebuild', sourceRequests: 0, primaryEconomicUpserts: 0,
       peerInitialObservations: initial.observationCount, unchangedEconomicUpserts: unchanged.rowsUpserted, revisedEconomicUpserts: revision.rowsUpserted }));
   } catch (error) {
     if (backend) console.error(backend.logs());
