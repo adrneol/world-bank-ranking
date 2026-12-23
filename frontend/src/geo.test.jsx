@@ -314,7 +314,7 @@ describe('default-country geolocation precedence', () => {
       // eslint-disable-next-line no-await-in-loop
       await flushReact(act);
       expect(new URLSearchParams(window.location.search).get('country')).toBeNull();
-      expect(container.textContent).toContain('Quality analysis of World Bank raw data');
+      expect(container.textContent).toContain('Economic insight grounded in World Bank data');
       cleanup();
       stub.restore();
       stub = null;

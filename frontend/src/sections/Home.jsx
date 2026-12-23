@@ -43,18 +43,22 @@ export default function Home({ sourceName, onOpenView, onOpenSubject }) {
   return (
     <div role="tabpanel" id="panel-home" aria-labelledby="tab-home">
       <div className="insight home-hero" aria-label="Introduction">
-        <h2 className="analysis-title">Quality analysis of World Bank raw data — with the methods shown</h2>
+        <h2 className="analysis-title">Economic insight grounded in World Bank data — with transparent methods</h2>
         <p>
-          This site investigates economies through World Bank World Development Indicators raw
-          observations. Every rank, change rate, benchmark and gap on this site is calculated here,
-          openly, from those observations — the World Bank does not publish them. Methods are
-          documented per analysis, missing data is never filled in, and full precision is kept
-          until display.
+          Explore how economies evolve, compare and perform using the World Bank's World Development
+          Indicators (WDI). This independent application calculates rankings, growth rates,
+          benchmarks and economic gaps from published observations, with documented methods,
+          transparent data coverage and numerical precision. Missing observations remain missing,
+          and calculations retain their available precision until display.
         </p>
         <div className="analysis-header-side">
           <button type="button" className="research-entry" onClick={() => onOpenView?.('overview')}>
             Explore analysis
           </button>
+          <EditorialLink href="/guide/" onNavigate={onOpenView?()=>onOpenView('guide'):undefined}>
+            Read the guide
+            <span aria-hidden="true"> →</span>
+          </EditorialLink>
           <EditorialLink href="/methodology/" onNavigate={onOpenView?()=>onOpenView('methodology'):undefined}>
             Read methodology
             <span aria-hidden="true"> →</span>

@@ -125,7 +125,7 @@ describe('bootstrap cold-start UX', () => {
     });
     await flushReact(act);
     expect(container.textContent).not.toContain('Connecting to economic data');
-    expect(container.textContent).toContain('Quality analysis of World Bank raw data');
+    expect(container.textContent).toContain('Economic insight grounded in World Bank data');
     cleanup();
   });
 
@@ -210,7 +210,7 @@ describe('bootstrap cold-start UX', () => {
       resolveYears();
     });
     await flushReact(act);
-    expect(container.textContent).toContain('Quality analysis of World Bank raw data');
+    expect(container.textContent).toContain('Economic insight grounded in World Bank data');
     cleanup();
   });
 
@@ -234,7 +234,7 @@ describe('bootstrap cold-start UX', () => {
     fail = false;
     clickRetry(container);
     await flushReact(act);
-    expect(container.textContent).toContain('Quality analysis of World Bank raw data');
+    expect(container.textContent).toContain('Economic insight grounded in World Bank data');
     expect(yearsCalls(stub)).toHaveLength(2);
     cleanup();
   });
@@ -263,7 +263,7 @@ describe('bootstrap cold-start UX', () => {
     });
     await flushReact(act);
     expect(calls).toBe(2);
-    expect(container.textContent).toContain('Quality analysis of World Bank raw data');
+    expect(container.textContent).toContain('Economic insight grounded in World Bank data');
     cleanup();
   });
 
@@ -290,7 +290,7 @@ describe('bootstrap cold-start UX', () => {
     });
     await flushReact(act);
     expect(calls).toBe(2);
-    expect(container.textContent).toContain('Quality analysis of World Bank raw data');
+    expect(container.textContent).toContain('Economic insight grounded in World Bank data');
     cleanup();
   });
 
@@ -324,7 +324,7 @@ describe('bootstrap cold-start UX', () => {
     ]);
     const { container, cleanup } = renderApp();
     await flushReact(act);
-    expect(container.textContent).toContain('Quality analysis of World Bank raw data');
+    expect(container.textContent).toContain('Economic insight grounded in World Bank data');
 
     await act(async () => {
       vi.advanceTimersByTime(30000);

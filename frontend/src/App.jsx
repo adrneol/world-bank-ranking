@@ -39,6 +39,7 @@ import { ResearchPreferences } from './hooks/researchPreferences.jsx';
 import { automaticYear, latestPeriod, selectedPeriod, selectedYear } from './utils/yearSelection.js';
 import { getHeaderContext } from './utils/headerContext.js';
 import Home from './sections/Home.jsx';
+import Guide, { isGuideChapter } from './sections/Guide.jsx';
 import About from './sections/About.jsx';
 import Methodology from './sections/Methodology.jsx';
 const Compare = lazy(() => import('./sections/Compare.jsx'));
@@ -54,7 +55,7 @@ const Coverage = lazy(() => import('./sections/Coverage.jsx'));
 const AuditSource = lazy(() => import('./sections/AuditSource.jsx'));
 const DataStatus = lazy(() => import('./sections/DataStatus.jsx'));
 
-const PARAMS = ['startYear', 'endYear', 'year', 'metric', 'neighbors', 'view', 'yearA', 'yearB', 'yearMid', 'basis', 'country', 'cmpEntityA', 'cmpEntityB', 'cmpLabelA', 'cmpLabelB', 'cmpAnalysis', 'cmpMetric', 'cmpBasis', 'cmpYearA', 'cmpYearB', 'cmpYearC', 'cmpOp', 'cmpMode', 'rankSub', 'yoySub'];
+const PARAMS = ['startYear', 'endYear', 'year', 'metric', 'neighbors', 'view', 'yearA', 'yearB', 'yearMid', 'basis', 'country', 'cmpEntityA', 'cmpEntityB', 'cmpLabelA', 'cmpLabelB', 'cmpAnalysis', 'cmpMetric', 'cmpBasis', 'cmpYearA', 'cmpYearB', 'cmpYearC', 'cmpOp', 'cmpMode', 'rankSub', 'yoySub', 'guideChapter'];
 
 function readUrlState() {
   const query = new URLSearchParams(window.location.search);
@@ -78,15 +79,24 @@ function readYoySub() {
   return value === 'verify' ? 'verify' : 'ranking';
 }
 
+// Guide chapter is URL state on the Guide view (shareable, reload-stable,
+// Back/Forward-restorable like the Rank/YoY sub-tabs). Unknown values fall
+// back to the first chapter.
+function readGuideChapter() {
+  const value = new URLSearchParams(window.location.search).get('guideChapter');
+  return isGuideChapter(value) ? value : 'getting-started';
+}
+
 // Primary navigation dimensions: changes to these push a browser history
 // entry; all other filter tweaks replace the current entry in place.
-function navKey(effective, rankSub, yoySub) {
+function navKey(effective, rankSub, yoySub, guideChapter) {
   return [
     effective.view,
     effective.country,
     effective.metric,
     rankSub,
     yoySub,
+    guideChapter,
     effective.cmpEntityA,
     effective.cmpEntityB,
     effective.cmpAnalysis,
@@ -155,6 +165,7 @@ function HeaderIdentity({ view, country, focusName, year, yearA, yearB }) {
 // workspaces live in the NavDrawer (same view ids, same setFilter routing).
 const INFO_VIEWS = Object.freeze([
   { id: 'home', label: 'Home' },
+  { id: 'guide', label: 'Guide' },
   { id: 'methodology', label: 'Methodology' },
   { id: 'about', label: 'About' },
 ]);
@@ -202,6 +213,7 @@ export default function App() {
   const [filters, setFilters] = useState(defaultFilters);
   const [rankSub, setRankSub] = useState(readRankSub);
   const [yoySub, setYoySub] = useState(readYoySub);
+  const [guideChapter, setGuideChapter] = useState(readGuideChapter);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const drawerTriggerRef = useRef(null);
   const compareChoiceRef = useRef(false);
@@ -226,6 +238,18 @@ export default function App() {
       ...prev,
       metric: keys.includes(prev.metric) ? prev.metric : (keys[0] ?? prev.metric),
       view: 'movement',
+    }));
+  }, []);
+
+  // Guide "Try this analysis" presets: apply the illustrated example
+  // selections through the same shared filter state and URL mirror as the
+  // workspace controls themselves — no new routing or calculation path.
+  const openPreset = useCallback((view, patch) => {
+    setFilters((prev) => ({
+      ...prev,
+      ...patch,
+      ...(patch.country ? { countrySource: 'explicit' } : {}),
+      view,
     }));
   }, []);
 
@@ -374,7 +398,7 @@ export default function App() {
   const availabilityParams=compareView ? {indicator:availabilityMetric,
     entityA:filters.cmpEntityA|| (validatedCountry?`country:${validatedCountry}`:undefined),entityB:filters.cmpEntityB||undefined,basis:compareAvailabilityBasis} :
     {indicator:availabilityMetric,country:validatedCountry||undefined};
-  const availabilityEnabled=availableYears.length>0 && !['home','about','methodology','status'].includes(filters.view) &&
+  const availabilityEnabled=availableYears.length>0 && !['home','guide','about','methodology','status'].includes(filters.view) &&
     Boolean(validatedCountry || (compareView && filters.cmpEntityA && !String(filters.cmpEntityA).endsWith(':'))) &&
     (!compareView || [filters.cmpEntityA,filters.cmpEntityB].every(spec=>!spec||!String(spec).endsWith(':')));
   const yearAvailability=useYearAvailability(availabilityParams,{token:dataVersion,contentVersion:yearsData?.generation?.contentVersion??null,provider:yearsData?.database?.provider??null},availabilityEnabled);
@@ -542,7 +566,7 @@ export default function App() {
     if (popSuppressRef.current) {
       popSuppressRef.current = false;
       lastUrlRef.current = window.location.search;
-      lastNavRef.current = navKey(effective, rankSub, yoySub);
+      lastNavRef.current = navKey(effective, rankSub, yoySub, guideChapter);
       lastCountryRef.current = effective.country;
       return;
     }
@@ -573,14 +597,15 @@ export default function App() {
     if (effective.cmpMode !== 'observed') query.set('cmpMode', effective.cmpMode);
     if (effective.view === 'rank') query.set('rankSub', rankSub);
     if (effective.view === 'yoy') query.set('yoySub', yoySub);
+    if (effective.view === 'guide') query.set('guideChapter', guideChapter);
     const next = `${pagePath(effective.view)}?${query.toString()}`;
     if (`${window.location.pathname}${window.location.search}` === next) {
       lastUrlRef.current = next;
-      lastNavRef.current = navKey(effective, rankSub, yoySub);
+      lastNavRef.current = navKey(effective, rankSub, yoySub, guideChapter);
       lastCountryRef.current = effective.country;
       return;
     }
-    const nav = navKey(effective, rankSub, yoySub);
+    const nav = navKey(effective, rankSub, yoySub, guideChapter);
     const automaticCountry = filters.countrySource === 'geo' && !lastCountryRef.current && effective.country;
     if (lastUrlRef.current !== null && lastNavRef.current !== nav && !automaticCountry) {
       window.history.pushState(null, '', next);
@@ -590,7 +615,7 @@ export default function App() {
     lastUrlRef.current = next;
     lastNavRef.current = nav;
     lastCountryRef.current = effective.country;
-  }, [effective, filters.cmpYearA, filters.cmpYearB, filters.countrySource, filters.year, filters.yearA, filters.yearB, filters.endYear, rankSub, yoySub, showNeighbors]);
+  }, [effective, filters.cmpYearA, filters.cmpYearB, filters.countrySource, filters.year, filters.yearA, filters.yearB, filters.endYear, rankSub, yoySub, guideChapter, showNeighbors]);
 
   const setFilter = useCallback((key, value) => {
     setFilters((prev) => ({ ...prev, [key]: value }));
@@ -614,6 +639,7 @@ export default function App() {
       setFilters(defaultFilters());
       setRankSub(readRankSub());
       setYoySub(readYoySub());
+      setGuideChapter(readGuideChapter());
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -812,7 +838,7 @@ export default function App() {
         {view !== 'status' && !yearsLoading && yearsError && !availableYears.length ? (
           <BootstrapError message={yearsError.message} onRetry={retryBootstrap} />
         ) : null}
-        {filtersReady && view !== 'movement' && view !== 'status' && view !== 'compare' && view !== 'home' && view !== 'methodology' && view !== 'about' ? (
+        {filtersReady && view !== 'movement' && view !== 'status' && view !== 'compare' && view !== 'home' && view !== 'guide' && view !== 'methodology' && view !== 'about' ? (
           <div className="filterbar filterbar-compact" role="region" aria-label="Global filters">
             <form className="filter-grid" onSubmit={(e) => e.preventDefault()} aria-label="Data filters">
               {/*
@@ -898,6 +924,23 @@ export default function App() {
               sourceName={site.sourceName}
               onOpenView={(v) => setFilter('view', v)}
               onOpenSubject={openSubjectInMovement}
+            />
+          ) : null}
+          {view === 'guide' ? (
+            <Guide
+              chapter={guideChapter}
+              onChapterChange={setGuideChapter}
+              onOpenView={(v) => setFilter('view', v)}
+              onOpenPreset={openPreset}
+              country={effective.country
+                ? { iso3: effective.country, name: effective.focusName || effective.country }
+                : undefined}
+              compareB={(() => {
+                const a = effective.country || 'IND';
+                const bIso = a === 'CHN' ? 'IND' : 'CHN';
+                const row = eligibleCountries.find((c) => c.iso3 === bIso);
+                return { iso3: bIso, name: row?.name ?? (bIso === 'CHN' ? 'China' : 'India') };
+              })()}
             />
           ) : null}
           {view === 'methodology' ? <Methodology /> : null}

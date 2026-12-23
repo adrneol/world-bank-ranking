@@ -78,6 +78,25 @@ describe('responsive architecture pins', () => {
     expect(block('.brand-row > div')).toContain('min-width: 0');
   });
 
+  it('guide layout pairs a chapter sidebar with content and collapses to a selector', () => {
+    expect(block('.guide-layout')).toContain('grid-template-columns: 12.5rem minmax(0, 1fr)');
+    expect(block('.guide-nav')).toContain('position: sticky');
+    expect(css).toContain('@media (max-width: 55rem)');
+    expect(block('.guide-chapter-select')).toContain('display: none');
+    expect(css).not.toMatch(/\.guide-[a-z-]*\s*\{[^}]*width:\s*100vw/);
+  });
+
+  it('guide active chapter is a restrained accent bar, not a filled panel', () => {
+    const active = block('.guide-chapter-btn-active');
+    expect(active).toContain('border-inline-start-color: var(--accent)');
+    expect(active).not.toContain('background: var(--accent-soft)');
+    expect(block('.guide-chapter-btn:focus-visible')).toContain('outline');
+    expect(css).not.toContain('.guide-example');
+    expect(css).not.toContain('.guide-prevnext');
+    expect(css).not.toContain('.guide-result-cell');
+    expect(block('.guide-controls')).toContain('repeat(3, minmax(0, 1fr))');
+  });
+
   it('overview controls and the active legend wrap without widening the page', () => {
     expect(block('.annual-toolbar {')).toContain('flex-wrap: wrap');
     expect(block('.annual-legend {')).toContain('flex-wrap: wrap');

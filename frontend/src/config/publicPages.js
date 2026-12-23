@@ -9,6 +9,7 @@ export const publicPages = {
   coverage: ['Data Coverage', 'Inspect which economies and observations are available for an indicator and year.'],
   audit: ['Source Verification', 'Trace economic values to stored World Bank observations, units, release vintage and retrieval evidence.'],
   status: ['Data Status', 'Review the data vintage, refresh outcomes and indicator monitoring for the economic research platform.'],
+  guide: ['Guide', 'Learn how to investigate economic questions in each workspace — what to select, how to work through an analysis and how to interpret the results.'],
   methodology: ['Methodology', 'Read the definitions, units, calculation methods and limits behind the platform’s economic analyses.'],
   about: ['About the Project', 'Learn how this independent research application uses World Bank World Development Indicators.'],
   'public-data': ['Public Economic Data API', 'Discover bounded, read-only access to economic observations, indicator metadata, comparisons, rankings, coverage and provenance.'],

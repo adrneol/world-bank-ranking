@@ -40,7 +40,7 @@ describe('Home page', () => {
     stub = stubFetch([['/api/indicators', INDICATORS]]);
     const { container, props, cleanup } = renderHome({});
     await flushReact(act);
-    expect(container.textContent).toContain('Quality analysis of World Bank raw data');
+    expect(container.textContent).toContain('Economic insight grounded in World Bank data');
     expect(container.textContent).toContain('Prices');
     expect(container.textContent).toContain('Trade');
     expect(container.textContent).not.toContain('nominal_current');
@@ -62,7 +62,7 @@ describe('Home page', () => {
     stub = stubFetch([['/api/indicators', () => Promise.reject(new Error('down'))]]);
     const { container, cleanup } = renderHome({});
     await flushReact(act);
-    expect(container.textContent).toContain('Quality analysis of World Bank raw data');
+    expect(container.textContent).toContain('Economic insight grounded in World Bank data');
     expect(container.textContent).toContain('Source and provenance');
     expect(container.textContent).toMatch(/unavailable|Could not load/);
     cleanup();

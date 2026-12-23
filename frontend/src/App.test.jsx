@@ -84,9 +84,11 @@ describe('App navigation', () => {
     ]);
     const { container, cleanup } = renderApp();
     await flushReact(act);
-    expect(container.textContent).toContain('Quality analysis of World Bank raw data');
+    expect(container.textContent).toContain('Economic insight grounded in World Bank data');
     const tabs = [...container.querySelectorAll('.tab')].map((el) => el.textContent);
-    expect(tabs).toEqual(expect.arrayContaining(['Home', 'Methodology', 'About']));
+    expect(tabs).toEqual(expect.arrayContaining(['Home', 'Guide', 'Methodology', 'About']));
+    expect(tabs.indexOf('Guide')).toBeGreaterThan(tabs.indexOf('Home'));
+    expect(tabs.indexOf('Guide')).toBeLessThan(tabs.indexOf('Methodology'));
     expect(container.querySelector('#navdrawer-trigger').textContent).toContain('Explore analysis');
     cleanup();
   });
@@ -105,7 +107,7 @@ describe('App navigation', () => {
       container.querySelector('#navdrawer-trigger').dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
     const items = [...document.querySelectorAll('.navdrawer-item')];
-    expect(items).toHaveLength(12);
+    expect(items).toHaveLength(13);
     act(() => {
       items.find((el) => el.textContent.includes('Movement')).dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });

@@ -3,7 +3,7 @@
 A complete, illustrated guide to using the World Bank Economic Research Platform. Every number you see is calculated by the backend from stored World Bank (WDI) observations — the browser never calculates ranks or growth itself. Screenshots were captured from the real application against an isolated fixture database.
 
 ![Home](assets/screenshots/home/home-light-1440.png)
-*Home: entry points into every workspace. The header keeps Home / Methodology / About visible; all nine analytical workspaces live behind “Explore analysis”.*
+*Home: entry points into every workspace. The header keeps Home / Guide / Methodology / About visible; all nine analytical workspaces live behind “Explore analysis”.*
 
 ## Shared controls (read this first)
 
@@ -14,9 +14,9 @@ Most analytical views share a filter bar: **Focus country**, **Analysis** (subje
 - **Charts:** most time charts offer **Bar chart / Line chart**, **Y-axis Auto** (scales to visible years) / **Fixed** (same scale across windows), and **Inspect series** with hover/keyboard guides at selected years. On narrow screens charts scroll horizontally; axes stay stationary.
 - **Theme:** the moon/sun button toggles light/dark (remembered per browser).
 
-## Home, Methodology, About
+## Home, Guide, Methodology, About
 
-**Home** introduces families and links into workspaces. **About** states scope and attribution. **Methodology** is the in-app reference: pick **Family → Metric → Basis** to read what it measures, how it is calculated, its exact formula, period/eligibility rules, ranking, benchmark, universe, missing-data handling, unit, WDI indicator code, and caveats. It is built from the same registry the app runs on, so it cannot drift from the calculations.
+**Home** introduces families and links into workspaces. **Guide** is the in-app, chapter-based help page: short visual walkthroughs for Getting started and each analytical workspace, showing the real controls and ending in a “Try this analysis” link into the workspace. It explains how to use the application; formulas and eligibility rules remain in **Methodology**. **About** states scope and attribution. **Methodology** is the in-app reference: pick **Family → Metric → Basis** to read what it measures, how it is calculated, its exact formula, period/eligibility rules, ranking, benchmark, universe, missing-data handling, unit, WDI indicator code, and caveats. It is built from the same registry the app runs on, so it cannot drift from the calculations.
 
 ![Methodology Absolute change](assets/screenshots/methodology/methodology-after-detail.png)
 *Methodology detail for a Compare operation (Absolute change), in the standard format. The “Observed vs Like-for-like” row explains both modes on every basis.*

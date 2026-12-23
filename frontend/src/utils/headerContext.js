@@ -10,7 +10,7 @@
  * and never calculates, fetches, or mutates anything.
  */
 
-export const INFO_VIEWS = Object.freeze(['home', 'methodology', 'about']);
+export const INFO_VIEWS = Object.freeze(['home', 'guide', 'methodology', 'about']);
 
 /**
  * Resolve the site-identity strings for the global header.

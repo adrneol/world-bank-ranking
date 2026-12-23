@@ -22,7 +22,7 @@ An independent economic research application built on World Bank World Developme
 | **Audit** | Can this value be traced to a stored World Bank observation and vintage? |
 | **Status** | Is the dataset fresh, verified, and which store is serving? |
 
-Plus Home, Methodology (in-app, family → metric → basis) and About pages.
+Plus Home, Guide (chapter-based help for using each workspace), Methodology (in-app, family → metric → basis) and About pages.
 
 ## Indicators
 

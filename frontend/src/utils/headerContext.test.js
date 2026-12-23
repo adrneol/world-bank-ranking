@@ -48,7 +48,7 @@ describe('getHeaderContext', () => {
     expect(`${ctx.primary} ${ctx.secondary}`).not.toContain('2004');
   });
 
-  it.each(['home', 'methodology', 'about'])('CASE 7/8/9: %s is neutral', (view) => {
+  it.each(['home', 'guide', 'methodology', 'about'])('CASE 7/8/9: %s is neutral', (view) => {
     const ctx = getHeaderContext({ view, country: 'IND', focusName: 'India', year: 2025, yearA: 2004, yearB: 2014 });
     expect(ctx).toEqual({ primary: 'World Bank WDI', secondary: 'Economic data analysis' });
   });
