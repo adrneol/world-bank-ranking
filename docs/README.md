@@ -16,7 +16,7 @@ Start here. The [root README](../README.md) is the project overview; this index 
 
 - [Architecture](ARCHITECTURE.md) — system, request, refresh, failover and publication diagrams (Mermaid).
 - [Codebase Guide](CODEBASE_GUIDE.md) — what every meaningful source file does and where to debug what.
-- [Configuration Guide](../CONFIGURATION_GUIDE.md) — root-level complete environment reference (54 backend + 12 frontend template keys, plus code-only keys).
+- [Configuration Guide](../CONFIGURATION_GUIDE.md) — root-level complete environment reference (56 backend + 12 frontend template keys, plus code-only keys).
 - [CLI Reference](CLI_REFERENCE.md) — every supported command with preconditions, effects and exit codes.
 - [Database and Refresh](DATABASE_AND_REFRESH.md) — SQLite/Turso, serving modes, TTL, dual-store publication, vintage vs freshness vs generation.
 - [Optimization](OPTIMIZATION.md) — implemented optimizations with measured, workload-scoped evidence.
@@ -27,4 +27,4 @@ Start here. The [root README](../README.md) is the project overview; this index 
 - [Security](SECURITY.md) — trust boundaries, secrets handling, public-release hygiene.
 - [Data Sources and Attribution](DATA_SOURCES_AND_ATTRIBUTION.md) — World Bank terms, attribution, and what the code licence does not cover.
 
-Screenshots live under [`assets/screenshots/`](assets/screenshots/) organized by workspace and are embedded beside the instructions they illustrate in the user guide. They were captured from the real application running against an isolated local fixture database (automatic refresh disabled; no live writes).
+Screenshots live under [`assets/screenshots/`](assets/screenshots/) organized by workspace and are embedded beside the instructions they illustrate in the user guide. They were captured from the real application running against local fixture/populated test databases (no live writes); the homepage screenshot was refreshed for Update 016, while workspace screenshots predate the Guide header tab (cosmetic only — workspace content is unchanged).

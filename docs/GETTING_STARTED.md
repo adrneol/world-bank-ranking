@@ -4,7 +4,7 @@ Run the application locally on Windows (PowerShell) or any OS with Node.js. Loca
 
 ## Requirements
 
-- **Node.js 22.12 or newer** (`backend/package.json` engines: `>=22.5.0`; verification used Node 24) and npm. Check with `node --version`.
+- **Node.js 22.12 or newer for the complete application** (backend + frontend), and npm. Check with `node --version`. The backend alone requires only `>=22.5.0` (`backend/package.json` engines), but the frontend's Vite dependency declares `^20.19.0 || >=22.12.0` (`frontend/package-lock.json`), so the full-project minimum on the Node.js 22+ line is **22.12** — matching the root README. Verification used Node 24.
 - Network access to `api.worldbank.org` is needed only for ingestion/refresh — not for tests (fixture-based) or for browsing an already-populated local database.
 
 ## 1. Clone and install
